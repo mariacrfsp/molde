@@ -1,7 +1,7 @@
 // Saves projects and settings in the browser (localStorage).
 
-const PROJECTS_KEY = 'feitio.projects.v1';
-const SETTINGS_KEY = 'feitio.settings.v1';
+const PROJECTS_KEY = 'molde.pieces.v2';
+const SETTINGS_KEY = 'molde.settings.v2';
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
