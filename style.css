@@ -252,7 +252,30 @@ textarea { resize: vertical; }
 .back-link { font-size: 13px; color: var(--muted); text-decoration: none; margin-bottom: 28px; }
 .back-link:hover { color: var(--ink); }
 .step-text { font-size: 17px; }
-.partlist { list-style: none; padding: 0; margin: 12px 0 24px; border-top: 1px solid var(--line); }
+.actions { margin: 4px 0 18px; padding-left: 22px; }
+.actions li { padding: 6px 0 6px 4px; font-size: 15px; line-height: 1.45; }
+.actions li::marker { color: var(--muted); font-size: 13px; }
+.step-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.step-meta:empty { display: none; }
+.chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); }
+.chip.time { background: #fff; }
+.tip, .warning { font-size: 14px; padding: 12px 14px; border-radius: 10px; margin: 0 0 12px; }
+.tip { background: var(--soft); }
+.warning { background: #fff4ec; }
+.tip strong, .warning strong { display: block; font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.warning strong { color: var(--accent); }
+.partlist-title { font-size: 13px; font-weight: 500; color: var(--muted); margin: 12px 0 0; }
+select {
+  font: inherit;
+  font-size: 15px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+.partlist { list-style: none; padding: 0; margin: 8px 0 24px; border-top: 1px solid var(--line); }
 .partlist li { display: grid; gap: 2px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .partlist span { color: var(--muted); }
 .partlist .dims { color: var(--ink); }
@@ -379,6 +402,9 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
   .p-step img { width: 100%; border: 1px solid #eee; }
   .p-decision { padding: 16px; margin: 12px 0; border: 2px solid #f26b1d; page-break-inside: avoid; }
   .p-answer { font-weight: 600; }
+  .p-step ol { padding-left: 18px; margin: 6px 0; }
+  .p-tip { font-size: 10.5pt; background: #f4f4f2; padding: 6px 8px; }
+  .p-parts { font-size: 10pt; color: #555; padding-left: 16px; }
   .p-blank { height: 60px; border-bottom: 1px solid #999; }
 }
 
