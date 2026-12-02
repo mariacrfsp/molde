@@ -106,22 +106,6 @@ function buildRound(form) {
   return { body, extra, H };
 }
 
-function paint(geo, finish, H) {
-  const f = finish || { kind: 'single', a: 0xf3efe6 };
-  const A = new THREE.Color(f.a);
-  const B = new THREE.Color(f.b ?? f.a);
-  const line = f.kind === 'foot' ? Math.min(0.9, H * 0.07) : H * f.line;
-  const pos = geo.attributes.position;
-  const col = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const c = f.kind !== 'single' && pos.getY(i) < line ? B : A;
-    col[i * 3] = c.r;
-    col[i * 3 + 1] = c.g;
-    col[i * 3 + 2] = c.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-}
-
 // Returns { group, center, size }. The group's meshes get their material from the caller.
 export function buildVessel(form) {
   const b = KINDS[form.type].family === 'flat' ? buildFlat(form) : buildRound(form);
@@ -130,29 +114,42 @@ export function buildVessel(form) {
     if (g.attributes.uv) g.deleteAttribute('uv');
   });
   const geo = mergeGeometries(parts, false) || parts[0];
-  paint(geo, form.finish, b.H);
   const group = new THREE.Group();
   const mesh = new THREE.Mesh(geo);
   mesh.userData.body = true;
   group.add(mesh);
   b.extra.forEach((m) => group.add(m));
   const box = new THREE.Box3().setFromObject(group);
-  return { group, center: box.getCenter(new THREE.Vector3()), size: box.getSize(new THREE.Vector3()) };
+  return { group, H: b.H, center: box.getCenter(new THREE.Vector3()), size: box.getSize(new THREE.Vector3()) };
 }
 
 /* ---------- materials, light, camera ---------- */
 
-export function glazeMaterial(finish) {
-  const satin = finish?.satin;
-  return new THREE.MeshPhysicalMaterial({
-    vertexColors: true,
-    roughness: satin ? 0.5 : 0.22,
+// Glossy glaze. Two-colour pieces get a crisp dipping line, drawn in the shader at height uLine.
+export function glazeMaterial(finish, H = 10) {
+  const f = finish || { kind: 'single', a: 0xf3efe6 };
+  const satin = f.satin;
+  const m = new THREE.MeshPhysicalMaterial({
+    color: f.a,
+    roughness: satin ? 0.5 : 0.2,
     metalness: 0,
     clearcoat: satin ? 0.25 : 1,
     clearcoatRoughness: satin ? 0.4 : 0.06,
     envMapIntensity: 1,
     side: THREE.DoubleSide,
   });
+  const line = f.kind === 'single' ? -1e6 : f.kind === 'foot' ? Math.min(0.9, H * 0.07) : H * f.line;
+  const uniforms = { uB: { value: new THREE.Color(f.b ?? f.a) }, uLine: { value: line } };
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uB = uniforms.uB;
+    sh.uniforms.uLine = uniforms.uLine;
+    sh.vertexShader = 'varying float vLocalY;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLocalY = position.y;');
+    sh.fragmentShader =
+      'uniform vec3 uB;\nuniform float uLine;\nvarying float vLocalY;\n' +
+      sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\nif (vLocalY < uLine) diffuseColor.rgb = uB;');
+  };
+  m.customProgramCacheKey = () => 'molde-glaze';
+  return m;
 }
 
 function setMaterial(group, material) {
@@ -260,8 +257,8 @@ export class VesselView {
       this.scene.remove(this.group);
     }
     this.glazeMat?.dispose();
-    this.glazeMat = glazeMaterial(form.finish);
     const v = buildVessel(form);
+    this.glazeMat = glazeMaterial(form.finish, v.H);
     this.group = v.group;
     this.center = v.center;
     this.size = v.size;
@@ -349,7 +346,6 @@ export class GridView {
     this.env = studio(this.scene, r);
     this.camera = new THREE.PerspectiveCamera(28, 1, 1, 2000);
     this.items = [];
-    this.materials = { gloss: glazeMaterial({}), satin: glazeMaterial({ satin: true }) };
     this._onResize = () => r.setSize(window.innerWidth, window.innerHeight);
     window.addEventListener('resize', this._onResize);
     this._onResize();
@@ -365,7 +361,8 @@ export class GridView {
 
   add(el, form, i) {
     const v = buildVessel(form);
-    setMaterial(v.group, form.finish?.satin ? this.materials.satin : this.materials.gloss);
+    const material = glazeMaterial(form.finish, v.H);
+    setMaterial(v.group, material);
     // spin around the piece's own centre
     const pivot = new THREE.Group();
     v.group.position.set(-v.center.x, 0, -v.center.z);
@@ -373,7 +370,7 @@ export class GridView {
     pivot.add(makeShadow(v.size));
     pivot.visible = false;
     this.scene.add(pivot);
-    this.items.push({ el, pivot, center: new THREE.Vector3(0, v.center.y, 0), size: v.size, speed: 0.3 + ((i * 37) % 10) / 40, phase: i * 0.9 });
+    this.items.push({ el, pivot, material, center: new THREE.Vector3(0, v.center.y, 0), size: v.size, speed: 0.3 + ((i * 37) % 10) / 40, phase: i * 0.9 });
   }
 
   render(t) {
@@ -406,8 +403,10 @@ export class GridView {
     this._alive = false;
     cancelAnimationFrame(this._raf);
     window.removeEventListener('resize', this._onResize);
-    for (const it of this.items) it.pivot.traverse((o) => o.isMesh && o.geometry.dispose());
-    Object.values(this.materials).forEach((m) => m.dispose());
+    for (const it of this.items) {
+      it.pivot.traverse((o) => o.isMesh && o.geometry.dispose());
+      it.material.dispose();
+    }
     this.env?.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss?.();
