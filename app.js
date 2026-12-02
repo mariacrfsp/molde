@@ -520,6 +520,7 @@ function renderSteps(p) {
 
     $decision.hidden = true;
     document.body.classList.remove('no-scroll');
+    $view.querySelector('.steps-panel').scrollTop = 0;
     closeDecisionViewer();
 
     const obj = buildObject(p);
