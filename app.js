@@ -3,7 +3,8 @@
 import * as store from './store.js';
 import { KINDS, CLAYS, ADJ_LIMITS, makeForm, newSeed, randomKind, formName, measures, difficulty, pattern, clayGrams, builtHeight } from './vessel.js';
 import { VesselView, GridView } from './vessel3d.js';
-import { stagesFor, FAST, hourMs, formatDuration, formatLong } from './timeline.js';
+import { stagesFor, buildInstructions, FAST, hourMs, formatDuration, formatLong } from './timeline.js';
+import { patternPDF, certificatePDF } from './pdf.js';
 
 const APP_NAME = 'Molde';
 const FIRST_BATCH = 32;
@@ -88,9 +89,11 @@ function route() {
 
   // While a piece is being made, the site only shows that piece.
   const active = activePiece();
-  if (active && page !== 'done') return viewMaking(active.id);
+  if (active && page !== 'done' && page !== 'archive') return viewMaking(active.id);
 
   switch (page) {
+    case 'archive':
+      return viewArchive();
     case 'piece':
       return viewPiece(Number(arg));
     case 'done':
@@ -193,7 +196,7 @@ function viewPiece(k) {
     return `<span class="stepper"><button type="button" data-k="${key}" data-d="-1" aria-label="Less">−</button><button type="button" data-k="${key}" data-d="1" aria-label="More">+</button></span>`;
   }
 
-  const view = new VesselView($view.querySelector('#canvas'), { autoRotate: true });
+  const view = new VesselView($view.querySelector('#canvas'));
   onLeave(() => view.dispose());
   view.setForm(form);
   view.setLook('glazed');
@@ -209,7 +212,7 @@ function viewPiece(k) {
     const lv = difficulty(form);
     $view.querySelector('#diff').innerHTML = `${dots(lv)} <span class="muted">${LEVELS[lv]}</span>`;
     const g = clayGrams(form, clay);
-    const n = pattern(form, clay).blocks.length;
+    const n = pattern(form, clay).parts.length;
     $view.querySelector('#need').textContent = `about ${g >= 1000 ? (g / 1000).toFixed(1) + ' kg' : g + ' g'} of clay · ${n} paper pattern${n === 1 ? '' : 's'}`;
     $view.querySelectorAll('.stepper button').forEach((b) => {
       const v = form.adj[b.dataset.k] ?? 1;
@@ -238,7 +241,10 @@ function viewPiece(k) {
       'Begin this piece?',
       `When you download the pattern, ${APP_NAME} starts making it with you, step by step, at the speed of clay. The site stays locked on this piece until it exists.`,
       'Download and begin',
-      () => {
+      async () => {
+        const $btn = $view.querySelector('#download');
+        $btn.disabled = true;
+        $btn.textContent = 'Preparing the PDF…';
         const now = Date.now();
         const p = {
           id: store.uid(),
@@ -256,12 +262,22 @@ function viewPiece(k) {
           broken: false,
           image: view.snapshot(1000, 800),
         };
+        try {
+          await downloadPattern(p);
+        } catch (err) {
+          console.error(err);
+          alert('Could not make the PDF. Check your internet connection and try again.');
+          $btn.disabled = false;
+          $btn.textContent = 'Download pattern';
+          return;
+        }
+        p.chosenAt = now;
         if (!store.upsertProject(p)) {
           alert('Could not save. Your browser storage may be full.');
           return;
         }
         session = null;
-        printPattern(p, () => go('#/'));
+        go('#/');
       }
     );
   });
@@ -308,7 +324,7 @@ function viewMaking(id) {
   view.setForm(p.form);
   const $ = (s) => $view.querySelector(s);
 
-  $('#again').addEventListener('click', () => printPattern(p));
+  $('#again').addEventListener('click', () => downloadPattern(p).catch(() => alert('Could not make the PDF. Check your internet connection.')));
   $('#broke')?.addEventListener('click', () =>
     confirmModal('Did it break?', 'It happens to every potter: pieces crack while drying or in the kiln. The piece will be kept as broken, and the site will unlock.', 'Yes, it broke', () => {
       p.broken = true;
@@ -326,7 +342,8 @@ function viewMaking(id) {
         const cur = !p.completedAt && i === p.stage;
         const log = p.log[st.id];
         const dur = done && log ? formatLong(log.end - log.start) : st.kind === 'wait' ? `${st.hours} h` : '';
-        return `<li class="${done ? 'done' : ''} ${cur ? 'current' : ''}"><span class="dot"></span><span class="tl-title">${esc(st.title)}</span><span class="tl-time">${esc(dur)}</span></li>`;
+        const thumb = log?.photo ? `<img class="tl-photo" src="${log.photo}" alt="">` : '';
+        return `<li class="${done ? 'done' : ''} ${cur ? 'current' : ''}"><span class="dot"></span><span class="tl-title">${esc(st.title)}</span>${thumb}<span class="tl-time">${esc(dur)}</span></li>`;
       })
       .join('');
   }
@@ -341,7 +358,22 @@ function viewMaking(id) {
         <h3>It exists.</h3>
         <p class="big-line">Chosen in ${esc(formatLong(p.chosenAt - p.genStartedAt))}.<br>Made in ${esc(formatLong(p.completedAt - p.chosenAt))}.</p>
         <div class="photos">${p.photos.map((ph) => `<img src="${ph}" alt="">`).join('')}</div>
-        <a class="btn primary block" href="#/">Choose another piece</a>`;
+        ${stages.some((st) => p.log[st.id]?.photo) ? `<p class="eyebrow">Archive</p><div class="photos">${stages.filter((st) => p.log[st.id]?.photo).map((st) => `<figure><img src="${p.log[st.id].photo}" alt=""><figcaption>${esc(st.title)}</figcaption></figure>`).join('')}</div>` : ''}
+        <button class="btn primary block" id="cert" type="button">Download certificate</button>
+        <a class="btn block" href="#/" style="margin-top:8px">Choose another piece</a>`;
+      $card.querySelector('#cert').addEventListener('click', async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        b.textContent = 'Preparing…';
+        try {
+          await downloadCertificate(p);
+        } catch (err) {
+          console.error(err);
+          alert('Could not make the PDF. Check your internet connection and try again.');
+        }
+        b.disabled = false;
+        b.textContent = 'Download certificate';
+      });
       tick();
       return;
     }
@@ -356,11 +388,13 @@ function viewMaking(id) {
     }
     if (st.kind === 'present') {
       body += `<div class="photos" id="photos">${p.photos.map((ph) => `<img src="${ph}" alt="">`).join('')}</div>
-        <label class="photo-in"><input type="file" accept="image/*" multiple hidden><span>Add photos of your piece</span></label>
-        <button class="btn primary block" id="finish" type="button" ${p.photos.length ? '' : 'disabled'}>Finish</button>`;
+        <label class="photo-in"><input type="file" accept="image/*" multiple hidden><span>Add photos of your piece (optional)</span></label>
+        <label class="name-in"><span>Your name, for the certificate (optional)</span><input type="text" id="maker" maxlength="60" value="${esc(p.maker ?? store.loadSettings().maker ?? '')}"></label>
+        <button class="btn primary block" id="finish" type="button">Finish</button>`;
     } else {
       body += `<label class="photo-in">${log.photo ? `<img src="${log.photo}" alt="">` : ''}<input type="file" accept="image/*" hidden><span>Add a photo of this step (optional)</span></label>
         <button class="btn primary block" id="next" type="button">${st.kind === 'wait' ? 'Ready, next step' : 'Done, next step'}</button>`;
+      if (log.photo) body = body.replace('Add a photo of this step (optional)', 'Change the photo');
     }
     $card.innerHTML = body;
 
@@ -382,6 +416,10 @@ function viewMaking(id) {
       p.stageStartedAt = now;
       store.upsertProject(p);
       renderCard();
+    });
+    $card.querySelector('#maker')?.addEventListener('input', (e) => {
+      p.maker = e.target.value.trim();
+      store.saveSettings({ ...store.loadSettings(), maker: p.maker });
     });
     $card.querySelector('#finish')?.addEventListener('click', () => {
       const now = Date.now();
@@ -425,63 +463,90 @@ function viewMaking(id) {
   onLeave(() => clearInterval(timer));
 }
 
-/* ---------- the pattern PDF (printed from the browser) ---------- */
+/* ---------- PDFs: the pattern and the certificate ---------- */
 
-function printPattern(p, after) {
-  const name = formName(p.form);
-  const m = measures(p.form);
-  const flat = KINDS[p.form.type].family === 'flat';
-  const lv = difficulty(p.form);
-  const stages = stagesOf(p);
-  const { blocks } = pattern(p.form, p.clay, name);
-  const g = clayGrams(p.form, p.clay);
-  const shrink = Math.round(CLAYS[p.clay].shrink * 100);
-  const tools = ['Rolling pin', 'Two wooden strips about 7 mm thick (to roll even slabs)', 'Craft knife or needle tool', 'Scoring tool or fork, and slip', 'Sponge', 'Scissors and the printed pattern'];
-  const size = flat
+function sizeLine(form) {
+  const m = measures(form);
+  return KINDS[form.type].family === 'flat'
     ? `${r1(m.height)} cm tall · ${r1(m.width)} cm wide · ${r1(m.depth)} cm deep`
     : `${r1(m.height)} cm tall · Ø ${r1(m.width)} cm`;
+}
 
-  const html = `
-    <div class="p-page">
-      <p class="p-label">${APP_NAME}</p>
-      <h1 class="p-title">${esc(name)}</h1>
-      ${p.image ? `<img class="p-img" src="${p.image}" alt="">` : ''}
-      <table class="p-spec">
-        <tr><th>Difficulty</th><td>${'●'.repeat(lv)}${'○'.repeat(5 - lv)} ${LEVELS[lv]}</td></tr>
-        <tr><th>Method</th><td>Slab building: every part is cut flat from the paper pattern, then joined.</td></tr>
-        <tr><th>Finished size</th><td>${size}</td></tr>
-        <tr><th>Built size</th><td>${builtHeight(p.form, p.clay)} cm tall. The patterns are already ${shrink}% bigger, for shrinkage.</td></tr>
-        <tr><th>Clay</th><td>${esc(CLAYS[p.clay].label)} · about ${g} g</td></tr>
-        <tr><th>Pattern</th><td>${blocks.length} pieces of paper to cut</td></tr>
-        <tr><th>Tools</th><td>${tools.map(esc).join(' · ')}</td></tr>
-      </table>
-      <p class="p-note">Print at 100% (“Actual size”), not “fit to page”. Cut the paper along the red lines, lay it on the slab and cut round it.</p>
-    </div>
-    <div class="p-page p-flow">
-      <p class="p-label">${APP_NAME} · ${esc(name)} · pattern</p>
-      ${blocks.map((b) => `<div class="p-block">${b}</div>`).join('')}
-      <p class="p-note">Roll slabs about 7 mm thick. Score and add slip on every edge you join.</p>
-    </div>
-    <div class="p-page">
-      <p class="p-label">${APP_NAME} · ${esc(name)} · steps</p>
-      <ol class="p-steps">${stages.map((s) => `<li><strong>${esc(s.title)}</strong>${s.kind === 'wait' ? ` · wait at least ${s.hours} h` : ''}<br>${esc(s.text)}${s.tip ? `<br><em>${esc(s.tip)}</em>` : ''}</li>`).join('')}</ol>
-    </div>`;
+function downloadPattern(p) {
+  const name = formName(p.form);
+  const lv = difficulty(p.form);
+  const { parts, info } = pattern(p.form, p.clay, name);
+  const g = clayGrams(p.form, p.clay);
+  const shrink = Math.round(CLAYS[p.clay].shrink * 100);
+  return patternPDF({
+    app: APP_NAME,
+    name,
+    image: p.image,
+    level: { n: lv, label: LEVELS[lv] },
+    rows: [
+      ['Method', 'Slab building: every part is cut flat from the paper pattern, then joined.'],
+      ['Finished size', sizeLine(p.form)],
+      ['Built size', `${builtHeight(p.form, p.clay)} cm tall. The pattern is already ${shrink}% bigger, because the clay shrinks.`],
+      ['Clay', `${CLAYS[p.clay].label} · about ${g} g`],
+      ['Pattern', `${parts.length} paper pieces to cut`],
+    ],
+    tools: ['Rolling pin', 'Two wooden strips about 7 mm thick', 'Craft knife or needle tool', 'Fork or scoring tool', 'Slip (clay and water)', 'Sponge', 'Wooden modelling tool', 'Plastic bag or sheet'],
+    instructions: buildInstructions(p.form, p.clay, info, g),
+    stages: stagesOf(p).filter((s) => s.id !== 'build' && s.kind !== 'present').map((s) => ({ title: s.title, wait: s.kind === 'wait' ? s.hours : 0, text: s.text })),
+    parts,
+  });
+}
 
-  const root = document.getElementById('print-root');
-  root.innerHTML = html;
-  let called = false;
-  const done = () => {
-    if (called) return;
-    called = true;
-    root.innerHTML = '';
-    window.removeEventListener('afterprint', done);
-    after?.();
-  };
-  window.addEventListener('afterprint', done);
-  setTimeout(() => {
-    window.print();
-    setTimeout(done, 500); // some browsers do not fire afterprint
-  }, 200);
+const fmtDate = (t) =>
+  t ? new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '-';
+
+function downloadCertificate(p) {
+  const name = formName(p.form);
+  const lv = difficulty(p.form);
+  const stages = stagesOf(p).map((st) => {
+    const log = p.log[st.id] || {};
+    return { title: st.title, start: fmtDate(log.start), end: fmtDate(log.end), took: log.start && log.end ? formatLong(log.end - log.start) : '-', photo: log.photo };
+  });
+  return certificatePDF({
+    app: APP_NAME,
+    name,
+    maker: p.maker,
+    image: p.image,
+    photos: p.photos,
+    chosenIn: formatLong(p.chosenAt - p.genStartedAt),
+    madeIn: formatLong(p.completedAt - p.chosenAt),
+    level: { n: lv, label: LEVELS[lv] },
+    rows: [
+      ['Chosen', `${fmtDate(p.chosenAt)}, out of ${p.formsSeen} pieces`],
+      ['Finished', fmtDate(p.completedAt)],
+      ['Size', sizeLine(p.form)],
+      ['Clay', CLAYS[p.clay].label],
+    ],
+    stages,
+  });
+}
+
+/* ---------- archive: everything you have made ---------- */
+
+function viewArchive() {
+  document.body.dataset.page = 'archive';
+  const list = store.loadProjects().filter((p) => p.completedAt || p.broken);
+  $view.innerHTML = `
+  <section class="archive">
+    <h1 class="archive-title">Archive</h1>
+    ${list.length ? '' : '<p class="muted">Nothing here yet. Finished pieces will appear here, with their photos and their timings.</p>'}
+    <div class="archive-grid">
+      ${list
+        .map(
+          (p) => `<a class="arch-item" href="#/done/${p.id}">
+            <div class="arch-imgs"><img src="${p.image}" alt="">${p.photos[0] ? `<img src="${p.photos[0]}" alt="">` : ''}</div>
+            <strong>${esc(formName(p.form))}</strong>
+            <span class="muted small">${p.broken ? `Broke at ${esc(p.brokenStage || 'a stage')}` : `Chosen in ${esc(formatLong(p.chosenAt - p.genStartedAt))} · made in ${esc(formatLong(p.completedAt - p.chosenAt))}`}</span>
+          </a>`
+        )
+        .join('')}
+    </div>
+  </section>`;
 }
 
 /* ---------- modals ---------- */
@@ -515,11 +580,12 @@ function openAbout() {
   modal(`
     <h2>About ${APP_NAME}</h2>
     <p>Machines make forms in seconds. Clay takes days.</p>
-    <p>${APP_NAME} shows dozens of ceramic pieces, generated by rules, all at once. Every one of them can be cut from flat slabs of clay. Choose one, adjust it a little, and download its pattern: real-size paper templates, already enlarged for the shrinkage of the clay.</p>
-    <p>From that moment the website slows down to the speed of the material. Building, leather-hard, bone dry, firing: each wait is a real countdown that cannot be skipped. One piece at a time. It only exists when you show the real one.</p>
+    <p>${APP_NAME} shows dozens of ceramic pieces, generated by rules, all at once. Every one of them can be cut from flat slabs of clay. Choose one, adjust it a little, and download its pattern: a PDF with real-size paper templates, already enlarged for the shrinkage of the clay, and the steps to build it.</p>
+    <p>From that moment the website slows down to the speed of the material. Building, leather-hard, bone dry, firing: each wait is a real countdown that cannot be skipped. One piece at a time. Add a photo at each stage if you like; at the end you get a certificate with every date and every photo.</p>
     <p class="muted">A product design and vibe coding project.</p>`);
 }
 document.getElementById('about-btn').addEventListener('click', openAbout);
+document.getElementById('archive-btn').addEventListener('click', () => go('#/archive'));
 
 /* ---------- hidden reset: click the logo 5 times quickly ---------- */
 
