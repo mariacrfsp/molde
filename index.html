@@ -12,7 +12,8 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "jspdf": "https://cdn.jsdelivr.net/npm/jspdf@2.5.1/+esm"
       }
     }
   </script>
@@ -20,13 +21,15 @@
 <body>
   <header class="topbar">
     <a href="#/" class="brand" id="brand">Molde</a>
-    <button class="nav-link" id="about-btn" type="button">About</button>
+    <nav class="nav">
+      <button class="nav-link" id="archive-btn" type="button">Archive</button>
+      <button class="nav-link" id="about-btn" type="button">About</button>
+    </nav>
   </header>
 
   <main id="view"></main>
 
   <div id="modal-root"></div>
-  <div id="print-root"></div>
 
   <script type="module" src="app.js"></script>
 </body>
