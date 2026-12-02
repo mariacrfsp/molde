@@ -12,7 +12,7 @@ function buildStage(form) {
       kind: 'work',
       look: 'wet',
       title: 'Building',
-      text: 'Roll the clay into slabs about 7 mm thick. Cut the front and the back with the paper pattern, and cut the side strip. Stand the strip on the edge of the back panel, all the way round, leaving the opening free. Then put the front on top.',
+      text: 'Roll the slabs, cut the front, the back and the side strip with the paper pattern, and build it as the PDF explains: the strip stands on the edge of the back panel, all the way round except the opening, and the front goes on top.',
       tip: form.hole
         ? 'Join the hole strip first, round the hole of the back panel. Score and add slip on every edge you join, and smooth the joins inside and out.'
         : 'Let the slabs firm up for 20–30 minutes before joining, so the strip stands up on its own. Score and add slip on every edge you join.',
@@ -23,7 +23,7 @@ function buildStage(form) {
     kind: 'work',
     look: 'wet',
     title: 'Building',
-    text: 'Roll the clay into slabs about 7 mm thick. Cut the base, the walls and any rings with the paper pattern. Wrap each wall into a tube or cone, join it, and set it on the base. Add the next wall or ring on top.',
+    text: 'Roll the slabs, cut the base, the walls and any rings with the paper pattern, and build it as the PDF explains: each wall is wrapped into a tube or a cone, joined, and set on the part below.',
     tip: 'Score both edges and add slip before joining. A tube of paper or a cardboard roll inside helps a wall keep its shape while it firms up.',
   };
 }
@@ -51,7 +51,7 @@ export function stagesFor(form, clay) {
       { id: 'dry', kind: 'wait', hours: 48, look: 'airdry', title: 'Bone dry', text: 'Uncover it and let it dry slowly, away from heat. Turn it once a day.' },
       { id: 'finish', kind: 'work', look: 'airdry', title: 'Painting', text: 'Sand gently, then paint it like the model (or your own way) and seal it.', tip: 'Air-dry clay is not waterproof: varnish the inside if it will hold water.' },
       { id: 'cure', kind: 'wait', hours: 24, look: 'glazed', title: 'Curing', text: 'Leave the paint and varnish to cure.' },
-      { id: 'present', kind: 'present', look: 'glazed', title: 'Finished', text: 'Upload photos of your piece to complete it.' },
+      { id: 'present', kind: 'present', look: 'glazed', title: 'Finished', text: 'Add photos of the finished piece if you like, then press Finish.' },
     ];
   }
   return [
@@ -62,7 +62,7 @@ export function stagesFor(form, clay) {
     { id: 'bisque', kind: 'wait', hours: 24, look: 'firing', title: 'Bisque firing', text: 'Into the kiln for the first firing (about 950 °C), then let it cool down completely.' },
     { id: 'glaze', kind: 'work', look: 'bisque', title: 'Glazing', text: 'Glaze it like the model, or your own way: dip or brush, and wipe the foot clean.', tip: 'Leave the bottom 5 mm unglazed, or it will stick to the kiln shelf.' },
     { id: 'glazefire', kind: 'wait', hours: 24, look: 'firing', title: 'Glaze firing', text: 'Back into the kiln for the glaze firing, then let it cool down.' },
-    { id: 'present', kind: 'present', look: 'glazed', title: 'Finished', text: 'Upload photos of your piece to complete it.' },
+    { id: 'present', kind: 'present', look: 'glazed', title: 'Finished', text: 'Add photos of the finished piece if you like, then press Finish.' },
   ];
 }
 
@@ -92,4 +92,79 @@ export function formatLong(ms) {
   const h = Math.round(m / 60);
   if (h < 48) return `${h} hour${h === 1 ? '' : 's'}`;
   return `${Math.round(h / 24)} days`;
+}
+
+/* ---------- detailed building instructions (for the PDF) ---------- */
+
+// info comes from pattern(): strip sizes for flat vases, walls and rings for round pieces.
+export function buildInstructions(form, clay, info, grams) {
+  const flat = KINDS[form.type].family === 'flat';
+  const prep = {
+    title: 'Prepare',
+    steps: [
+      'Print the pattern pages at real size and check the 50 mm bar with a ruler. Cut out every paper piece along the red line.',
+      `Wedge about ${grams} g of clay to push out the air: press and fold it 20 to 30 times.`,
+      'Roll the clay into slabs about 7 mm thick. Put a wooden strip on each side of the clay and let the rolling pin run on the strips, so the slab is even. Turn the slab over now and then so it does not stick.',
+      'Let the slabs rest for 20 to 30 minutes, until you can pick them up without them bending (soft leather-hard). Cover them loosely with plastic if the room is dry.',
+    ],
+  };
+
+  if (flat) {
+    const cut = {
+      title: 'Cut',
+      steps: [
+        'Lay piece A on a slab and cut round it with the knife held straight up. Cut it twice: one is the front, one is the back.',
+        ...(form.hole ? ['Cut the round hole in both panels, in the same place. Turn the knife slowly round the paper circle.'] : []),
+        `Cut the side strip B: ${Math.round(info.strip.wid)} mm wide${info.strip.n > 1 ? `, in ${info.strip.n} parts. The parts overlap 10 mm: join them end to end when you build` : ''}.`,
+        ...(form.hole ? ['Cut the hole strip C. It lines the inside of the hole.'] : []),
+        'Keep the cut pieces under plastic while you work, so they do not dry out.',
+      ],
+    };
+    const build = {
+      title: 'Build',
+      steps: [
+        'Lay the back panel flat on a board. With a fork or a scoring tool, scratch a band about 1 cm wide all along its edge (not along the opening), then brush on slip (clay mixed with water to a thick cream).',
+        ...(form.hole
+          ? ['Bend strip C into a ring, score and slip the ends and join them. Stand the ring inside the hole of the back panel, on the scored edge, and press it down gently.']
+          : []),
+        'Score and slip one long edge of strip B. Starting at one side of the opening, stand the strip on its edge on the back panel and follow the outline all the way round to the other side of the opening. Bend it gently at curves and corners. If a corner is very sharp, cut the strip there and join the two ends with slip.',
+        'Cut the ends of the strip level with the opening. Press the strip down along its length so it sticks well to the panel.',
+        'Score and slip the top edge of the strip (and of the hole ring), and the edge of the front panel. Lay the front panel on top, lined up with the back, and press it down gently all round.',
+        'Through the opening, press a thin coil of soft clay into the inside joins you can reach. Outside, smooth every join with a wooden tool or your finger, so you cannot see where the pieces meet.',
+        'Check the piece from the front and the side: it should stand straight. Then cover it loosely with plastic.',
+      ],
+    };
+    return [prep, cut, build];
+  }
+
+  const walls = info.pieces || [];
+  const wallSteps = [];
+  for (const w of walls) {
+    if (w.kind === 'ring') {
+      wallSteps.push(`Ring ${w.n}: score and slip the top edge of the wall below and the ${w.inward ? 'outer' : 'inner'} edge of the ring. Lay the ring on top and press it down, then smooth the join.`);
+    } else if (w.kind === 'tube') {
+      wallSteps.push(`Wall ${w.n}: wrap it into a tube${w.parts > 1 ? ` (it comes in ${w.parts} parts: join them first)` : ''}. Cut the two short ends at an angle, score and slip them, and press them together. Stand the tube on the part below it, on a scored and slipped edge.`);
+    } else {
+      wallSteps.push(`Wall ${w.n}: it is a cone${w.parts > 1 ? ` in ${w.parts} parts: join the parts side by side first` : ''}. The ${w.widerTop ? 'long curve goes at the top' : 'long curve goes at the bottom'}. Roll it into a cone, cut the joining edges at an angle, score, slip and press them together. Then stand it on the part below it.`);
+    }
+  }
+  const cut = {
+    title: 'Cut',
+    steps: [
+      'Cut the base, every wall and every ring with the paper pieces, the knife held straight up.',
+      ...(KINDS[form.type].handle ? ['Cut the handle strip too and keep it under plastic: you will attach it later, when the mug is firmer.'] : []),
+      'Let the walls firm up a little more if they are floppy. A wall should hold its shape when you bend it into a curve.',
+    ],
+  };
+  const build = {
+    title: 'Build',
+    steps: [
+      'Put the base on a board. Score and slip a band about 1 cm wide along its edge.',
+      ...wallSteps,
+      'Wrap a sheet of paper or a cardboard tube inside narrow walls to hold their shape while they firm up. Pull it out before the clay is leather-hard.',
+      'Smooth every join inside and out. Press a thin coil of soft clay into the inside corner between the base and the first wall.',
+      'Check that the piece stands straight, then cover it loosely with plastic.',
+    ],
+  };
+  return [prep, cut, build];
 }
