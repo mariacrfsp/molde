@@ -348,16 +348,13 @@ export function scaleFor(clay) {
   return 1 + CLAYS[clay].shrink;
 }
 
-const RED = 'fill="none" stroke="#ff0000" stroke-width="0.3"';
 const MAX_W = 165; // fits an A4 page with margins
 const MAX_STRIP = 160;
 
-function svgBlock(w, h, inner, caption) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(1)}mm" height="${h.toFixed(1)}mm" viewBox="0 0 ${w.toFixed(1)} ${h.toFixed(1)}"><text x="10" y="8" font-family="Helvetica, Arial" font-size="3.4" fill="#000">${escapeXml(caption)}</text>${inner}</svg>`;
-}
-
-export function escapeXml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+// A pattern part is a box (w × h, in mm) with shapes inside, drawn later into the PDF.
+// Cut lines are red; the caption sits at the top of the box.
+function part(w, h, caption, shapes) {
+  return { w, h, caption, shapes };
 }
 
 function rectStrips(len, wid, label, note, maxLen = MAX_STRIP) {
@@ -365,7 +362,7 @@ function rectStrips(len, wid, label, note, maxLen = MAX_STRIP) {
   const out = [];
   for (let j = 0; j < n; j++) {
     const l = len / n + (n > 1 ? 10 : 0); // 10 mm overlap to join the parts
-    out.push(svgBlock(l + 20, wid + 24, `<rect x="10" y="14" width="${l.toFixed(2)}" height="${wid.toFixed(2)}" ${RED}/>`, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''}${note ? ' · ' + note : ''}`));
+    out.push(part(l + 20, wid + 24, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''}${note ? ' · ' + note : ''}`, [{ t: 'rect', x: 10, y: 14, w: l, h: wid }]));
   }
   return out;
 }
@@ -393,12 +390,13 @@ export function fullOutline(half) {
   return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-4);
 }
 
-// Returns { parts: [{ svg }], area (cm², finished size) }
+// Returns { parts, area (cm², finished size), info } — parts are real size in mm, already enlarged.
 export function pattern(form, clay, title = '') {
   const s = scaleFor(clay);
   const k = s * 10; // cm finished -> mm built
-  const blocks = [];
+  const parts = [];
   let area = 0;
+  const info = {};
 
   if (KINDS[form.type].family === 'flat') {
     const fs = flatShape(form);
@@ -407,46 +405,46 @@ export function pattern(form, clay, title = '') {
     const minX = Math.min(...xs);
     const W = (Math.max(...xs) - minX) * k;
     const Hm = fs.H * k;
-    const path = outline.map(([x, y], i) => `${i ? 'L' : 'M'} ${((x - minX) * k + 10).toFixed(2)} ${(14 + Hm - y * k).toFixed(2)}`).join(' ') + ' Z';
-    let inner = `<path d="${path}" ${RED}/>`;
-    if (fs.hole) inner += `<circle cx="${(-minX * k + 10).toFixed(2)}" cy="${(14 + Hm - fs.hole.y * k).toFixed(2)}" r="${(fs.hole.r * k).toFixed(2)}" ${RED}/>`;
-    // the mouth: dashed line, not cut
+    const cx = -minX * k + 10;
+    const shapes = [{ t: 'path', pts: outline.map(([x, y]) => [(x - minX) * k + 10, 14 + Hm - y * k]) }];
+    if (fs.hole) shapes.push({ t: 'circle', cx, cy: 14 + Hm - fs.hole.y * k, r: fs.hole.r * k });
     const mx = fs.top * k;
-    inner += `<line x1="${(-minX * k + 10 - mx).toFixed(2)}" y1="12" x2="${(-minX * k + 10 + mx).toFixed(2)}" y2="12" stroke="#000" stroke-width="0.25" stroke-dasharray="1.5 1.5"/><text x="${(-minX * k + 10).toFixed(2)}" y="11" font-size="2.6" text-anchor="middle" font-family="Helvetica, Arial">opening</text>`;
-    blocks.push(svgBlock(W + 20, Hm + 24, inner, `${title} · front and back · cut 2`));
+    shapes.push({ t: 'dash', x1: cx - mx, y1: 12, x2: cx + mx, y2: 12 });
+    shapes.push({ t: 'label', x: cx, y: 11, text: 'opening (do not cut)', size: 6, align: 'center' });
+    parts.push(part(W + 20, Hm + 24, `${title} · A · front and back · cut 2`, shapes));
 
-    // side strip: runs all around the silhouette except the mouth
     const stripLen = 2 * polyLen(fs.pts) * k;
-    blocks.push(...rectStrips(stripLen, fs.D * k, `${title} · side strip`, `${(fs.D * k).toFixed(0)} mm wide, ${(stripLen / 10).toFixed(1)} cm long in total`));
+    const strips = rectStrips(stripLen, fs.D * k, `${title} · B · side strip`, `${Math.round(fs.D * k)} mm wide, ${(stripLen / 10).toFixed(1)} cm long in total`);
+    parts.push(...strips);
+    info.strip = { len: stripLen, wid: fs.D * k, n: strips.length };
     if (fs.hole) {
       const c = 2 * Math.PI * fs.hole.r * k;
-      blocks.push(...rectStrips(c, fs.D * k, `${title} · hole strip`, 'goes round the inside of the hole'));
+      parts.push(...rectStrips(c, fs.D * k, `${title} · C · hole strip`, 'lines the hole'));
+      info.holeStrip = c;
     }
     const panel = polyArea(outline) - (fs.hole ? Math.PI * fs.hole.r ** 2 : 0);
     area = 2 * panel + (2 * polyLen(fs.pts) + (fs.hole ? 2 * Math.PI * fs.hole.r : 0)) * fs.D;
-    return { blocks, area };
+    return { parts, area, info };
   }
 
   const p = roundProfile(form);
-  // base
   const rb = p[0][0] * k;
-  blocks.push(svgBlock(rb * 2 + 20, rb * 2 + 24, `<circle cx="${(rb + 10).toFixed(2)}" cy="${(rb + 14).toFixed(2)}" r="${rb.toFixed(2)}" ${RED}/><line x1="${(rb + 6).toFixed(2)}" y1="${(rb + 14).toFixed(2)}" x2="${(rb + 14).toFixed(2)}" y2="${(rb + 14).toFixed(2)}" stroke="#000" stroke-width="0.3"/><line x1="${(rb + 10).toFixed(2)}" y1="${(rb + 10).toFixed(2)}" x2="${(rb + 10).toFixed(2)}" y2="${(rb + 18).toFixed(2)}" stroke="#000" stroke-width="0.3"/>`, `${title} · base`));
+  parts.push(part(rb * 2 + 20, rb * 2 + 24, `${title} · base`, [{ t: 'circle', cx: rb + 10, cy: rb + 14, r: rb }, { t: 'cross', cx: rb + 10, cy: rb + 14 }]));
   area += Math.PI * p[0][0] ** 2;
 
   let wall = 0;
   let ring = 0;
+  info.pieces = [];
   for (let i = 0; i < p.length - 1; i++) {
     const [ra, ya] = p[i];
     const [rbb, yb] = p[i + 1];
     if (Math.abs(yb - ya) < 1e-6) {
-      // a flat ring (ledge)
       ring += 1;
       const R = Math.max(ra, rbb) * k;
       const r = Math.min(ra, rbb) * k;
-      const cx = R + 10;
-      const cy = R + 14;
-      blocks.push(svgBlock(2 * R + 20, 2 * R + 24, `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${R.toFixed(2)}" ${RED}/><circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r.toFixed(2)}" ${RED}/>`, `${title} · ring ${ring}`));
+      parts.push(part(2 * R + 20, 2 * R + 24, `${title} · ring ${ring}`, [{ t: 'circle', cx: R + 10, cy: R + 14, r: R }, { t: 'circle', cx: R + 10, cy: R + 14, r }]));
       area += Math.PI * Math.abs(ra * ra - rbb * rbb);
+      info.pieces.push({ kind: 'ring', n: ring, inward: rbb < ra });
       continue;
     }
     wall += 1;
@@ -456,7 +454,9 @@ export function pattern(form, clay, title = '') {
     area += Math.PI * (ra + rbb) * Math.hypot(yb - ya, rbb - ra);
     if (Math.abs(rbb - ra) * k < 0.8) {
       const C = 2 * Math.PI * ((ra + rbb) / 2) * k;
-      blocks.push(...rectStrips(C, slant, label, 'short side = height'));
+      const strips = rectStrips(C, slant, label, 'short side = height');
+      parts.push(...strips);
+      info.pieces.push({ kind: 'tube', n: wall, parts: strips.length, height: slant });
       continue;
     }
     const a = Math.min(ra, rbb) * k;
@@ -468,35 +468,33 @@ export function pattern(form, clay, title = '') {
     while (2 * Lb * Math.sin(Math.min(Math.PI, theta / n) / 2) > MAX_W || Lb - La * Math.cos(theta / n / 2) > 250) n++;
     const phi = theta / n;
     const widerTop = rbb > ra;
+    info.pieces.push({ kind: 'cone', n: wall, parts: n, height: slant, widerTop });
     for (let j = 0; j < n; j++) {
       const arc = (Rr) => {
         const out = [];
-        for (let q = 0; q <= 24; q++) {
-          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 24;
+        for (let q = 0; q <= 32; q++) {
+          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 32;
           out.push([Rr * Math.cos(ang), Rr * Math.sin(ang)]);
         }
         return out;
       };
       let all = [...arc(Lb), ...arc(La).reverse()];
       if (!widerTop) all = all.map(([x, y]) => [x, -y]);
-      const xs = all.map((q) => q[0]);
-      const ys = all.map((q) => q[1]);
-      const minX = Math.min(...xs);
-      const minY = Math.min(...ys);
-      const w = Math.max(...xs) - minX;
-      const hh = Math.max(...ys) - minY;
-      const path = all.map(([x, y], q) => `${q ? 'L' : 'M'} ${(x - minX + 10).toFixed(2)} ${(y - minY + 14).toFixed(2)}`).join(' ') + ' Z';
-      blocks.push(svgBlock(w + 20, hh + 24, `<path d="${path}" ${RED}/>`, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'}`));
+      const minX = Math.min(...all.map((q) => q[0]));
+      const minY = Math.min(...all.map((q) => q[1]));
+      const w = Math.max(...all.map((q) => q[0])) - minX;
+      const hh = Math.max(...all.map((q) => q[1])) - minY;
+      parts.push(part(w + 20, hh + 24, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'}`, [{ t: 'path', pts: all.map(([x, y]) => [x - minX + 10, y - minY + 14]) }]));
     }
   }
 
   const hs = handleSpec(form);
   if (hs) {
     const len = (Math.PI * hs.out * 0.9 + (hs.yTop - hs.yBot)) * k;
-    blocks.push(svgBlock(len + 20, hs.width * k + 24, `<rect x="10" y="14" width="${len.toFixed(2)}" height="${(hs.width * k).toFixed(2)}" rx="3" ${RED}/>`, `${title} · handle strip`));
-    area += len / k * hs.width;
+    parts.push(part(len + 20, hs.width * k + 24, `${title} · handle strip`, [{ t: 'rect', x: 10, y: 14, w: len, h: hs.width * k, rx: 3 }]));
+    area += (len / k) * hs.width;
   }
-  return { blocks, area };
+  return { parts, area, info };
 }
 
 // Grams of clay: area × slab thickness × density, plus 20% for offcuts.
