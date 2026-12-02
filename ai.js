@@ -33,6 +33,7 @@ const OBJECT_FORMAT = `Return ONLY a JSON object, no other text:
       "name": string,       // e.g. "Top front edge", "Left fabric panel"
       "material": string,   // one of the user's materials, named as they did, e.g. "Wire", "Fabric"
       "note": string,       // one short line on how this part is made, e.g. "one length of wire, ends bent into hooks"
+      "group": string,      // optional: parts made the same way share a group, e.g. "bottom square", "fabric panels"
       "shape": "rod" | "box" | "cylinder" | "tube" | "cone" | "sphere",
 
       // rod: a straight thin piece between two points
