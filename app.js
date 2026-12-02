@@ -5,6 +5,7 @@ import * as store from './store.js';
 import * as ai from './ai.js';
 import { normalizeObject, normalizeSteps, scaleObject, objectHeight, partDims, round1 } from './objects.js';
 import { demoGenerate, demoEdit, demoInstructions, EXAMPLES } from './demo.js';
+import { AI_PROXY_URL, AI_PROXY_MODEL } from './config.js';
 
 // Change the name of the app here.
 const APP_NAME = 'Feitio';
@@ -31,9 +32,15 @@ const esc = (s) =>
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const go = (hash) => (location.hash = hash);
 
+// Which AI to use: a personal key typed in About, otherwise the site's Worker, otherwise null (demo mode).
 function aiSettings() {
   const s = store.loadSettings();
-  return s.apiKey ? s : null;
+  if (s.apiKey && !s.keys) return { provider: 'anthropic', apiKey: s.apiKey, model: s.model }; // older settings
+  const provider = s.provider || 'gemini';
+  const apiKey = s.keys?.[provider];
+  if (apiKey) return { provider, apiKey, model: s.models?.[provider] || ai.PROVIDERS[provider].model };
+  if (AI_PROXY_URL) return { provider: 'gemini', proxy: AI_PROXY_URL, model: AI_PROXY_MODEL };
+  return null;
 }
 
 function compressImage(file, max = 1024, quality = 0.82) {
@@ -266,7 +273,7 @@ function viewBoard(id) {
         <input id="msg" autocomplete="off" placeholder="Ask for a change, e.g. make it taller, use the jar as the base">
         <button class="btn primary small" type="submit">Send</button>
       </form>
-      ${aiSettings() ? '' : `<p class="demo-note">Demo mode: simple templates and edits. Add an AI key in About to generate any object.</p>`}
+      ${aiSettings() ? '' : `<p class="demo-note">Demo mode: a few fixed templates and simple edits. Add a free AI key in About so it understands any object and material.</p>`}
     </div>
     <aside class="history">
       <h3>History</h3>
@@ -462,6 +469,11 @@ function renderSteps(p) {
       <p class="eyebrow" id="count"></p>
       <h2 id="title"></h2>
       <p class="step-text" id="text"></p>
+      <ol class="actions" id="actions"></ol>
+      <div class="step-meta" id="meta"></div>
+      <p class="tip" id="tip"></p>
+      <p class="warning" id="warning"></p>
+      <h4 class="partlist-title" id="partlist-title">Parts in this step</h4>
       <ul class="partlist" id="partlist"></ul>
       <div class="steps-nav">
         <button class="btn ghost" id="prev" type="button">Back</button>
@@ -516,9 +528,21 @@ function renderSteps(p) {
     $('#count').textContent = `Step ${stepNumber(index)} of ${realSteps}`;
     $('#title').textContent = s.title;
     $('#text').textContent = s.text;
+    $('#actions').innerHTML = (s.actions || []).map((a) => `<li>${esc(a)}</li>`).join('');
+    $('#meta').innerHTML =
+      (s.tools || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('') +
+      (s.minutes ? `<span class="chip time">~${s.minutes} min</span>` : '');
+    $('#tip').hidden = !s.tip;
+    $('#tip').innerHTML = s.tip ? `<strong>Tip</strong>${esc(s.tip)}` : '';
+    $('#warning').hidden = !s.warning;
+    $('#warning').innerHTML = s.warning ? `<strong>Careful</strong>${esc(s.warning)}` : '';
     const parts = obj.parts.filter((pt) => s.parts.includes(pt.id));
+    $('#partlist-title').hidden = !parts.length;
     $('#partlist').innerHTML = parts
-      .map((pt) => `<li><strong>${esc(pt.name)}</strong><span>${esc(pt.material)}</span><span class="dims">${esc(partDims(pt))}</span></li>`)
+      .map(
+        (pt) =>
+          `<li><strong>${esc(pt.name)}</strong><span>${esc(pt.material)}${pt.note ? ` · ${esc(pt.note)}` : ''}</span><span class="dims">${esc(partDims(pt))}</span></li>`
+      )
       .join('');
     $('#prev').disabled = index === 0;
     $('#next').textContent = index === total - 1 ? 'Finish' : 'Next';
@@ -616,6 +640,7 @@ function viewDone(id) {
   const materials = [...new Set(obj.parts.map((pt) => pt.material).filter(Boolean))];
   const decisions = Object.entries(p.decisions || {}).sort((a, b) => a[0] - b[0]).map(([, d]) => d);
   const realSteps = (p.steps || []).filter((s) => s.type === 'step').length;
+  const minutes = (p.steps || []).reduce((t, s) => t + (s.minutes || 0), 0);
 
   $view.innerHTML = `
   <section class="page done">
@@ -641,7 +666,7 @@ function viewDone(id) {
       <div>
         <h3>Generated</h3>
         <ul class="plain">
-          <li>${obj.parts.length} parts, ${realSteps} steps</li>
+          <li>${obj.parts.length} parts, ${realSteps} steps${minutes ? `, about ${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}` : ''}</li>
           <li>${round1(objectHeight(obj))} cm tall</li>
           ${materials.map((m) => `<li>${esc(m)}</li>`).join('')}
         </ul>
@@ -716,9 +741,11 @@ function exportPdf(p) {
       }
       n += 1;
       const parts = obj.parts.filter((pt) => s.parts.includes(pt.id));
-      return `<div class="p-step"><img src="${images[i]}" alt=""><div><p class="p-label">Step ${n}</p><h3>${esc(s.title)}</h3><p>${esc(s.text)}</p><ul>${parts
-        .map((pt) => `<li>${esc(pt.name)}: ${esc(pt.material)}, ${esc(partDims(pt))}</li>`)
-        .join('')}</ul></div></div>`;
+      return `<div class="p-step"><img src="${images[i]}" alt=""><div><p class="p-label">Step ${n}${s.minutes ? ` · ~${s.minutes} min` : ''}</p><h3>${esc(s.title)}</h3><p>${esc(s.text)}</p>${
+        s.actions?.length ? `<ol>${s.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>` : ''
+      }${s.tools?.length ? `<p class="p-label">Tools: ${esc(s.tools.join(', '))}</p>` : ''}${s.tip ? `<p class="p-tip">Tip: ${esc(s.tip)}</p>` : ''}${
+        s.warning ? `<p class="p-tip">Careful: ${esc(s.warning)}</p>` : ''
+      }<ul class="p-parts">${parts.map((pt) => `<li>${esc(pt.name)}: ${esc(pt.material)}, ${esc(partDims(pt))}</li>`).join('')}</ul></div></div>`;
     })
     .join('');
 
@@ -819,6 +846,8 @@ function onModalKey(e) {
 
 function openAbout() {
   const s = store.loadSettings();
+  const ai_on = !!aiSettings();
+  const provider = s.provider || 'gemini';
   const root = document.getElementById('modal-root');
   root.innerHTML = `
   <div class="modal-backdrop" id="backdrop">
@@ -829,12 +858,19 @@ function openAbout() {
       <p>Describe what you need, list your materials and the look you like. ${APP_NAME} shapes the object with you in 3D, then turns it into step-by-step instructions. Some steps pause so you can make the choices that depend on you.</p>
       <p class="muted">A product design and vibe coding project.</p>
 
-      <details class="settings" ${s.apiKey ? '' : 'open'}>
+      <details class="settings" ${ai_on ? '' : 'open'}>
         <summary>AI settings</summary>
-        <p class="muted">Without a key, ${APP_NAME} runs in demo mode with simple templates.
-        Add an Anthropic API key to generate any object. The key is saved only in this browser. Never put it in your code on GitHub.</p>
-        <label>API key<input type="password" id="key" value="${esc(s.apiKey || '')}" placeholder="sk-ant-…" autocomplete="off"></label>
-        <label>Model<input id="model" value="${esc(s.model || ai.DEFAULT_MODEL)}"></label>
+        <p class="muted">Without a key, ${APP_NAME} runs in demo mode with a few fixed templates.
+        Add an AI key so it understands any object and material. Google Gemini has a free tier.
+        The key is saved only in this browser. Never put it in your code on GitHub.</p>
+        <label>AI provider
+          <select id="provider">
+            ${Object.entries(ai.PROVIDERS).map(([k, v]) => `<option value="${k}" ${k === provider ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
+          </select>
+        </label>
+        <p class="muted" id="hint"></p>
+        <label>API key<input type="password" id="key" placeholder="Paste your key" autocomplete="off"></label>
+        <label>Model<input id="model"></label>
         <div class="row">
           <button class="btn primary small" id="save" type="button">Save</button>
           <button class="btn ghost small" id="clear" type="button">Remove key</button>
@@ -844,18 +880,39 @@ function openAbout() {
     </div>
   </div>`;
 
+  const $p = root.querySelector('#provider');
+  const $key = root.querySelector('#key');
+  const $model = root.querySelector('#model');
+  const fill = () => {
+    const k = $p.value;
+    root.querySelector('#hint').textContent = ai.PROVIDERS[k].hint;
+    $key.value = s.keys?.[k] || '';
+    $model.value = s.models?.[k] || ai.PROVIDERS[k].model;
+    $model.placeholder = k === 'openrouter' ? 'e.g. a model name ending in :free' : '';
+  };
+  $p.addEventListener('change', fill);
+  fill();
+
   root.querySelector('#close').addEventListener('click', closeModal);
   root.querySelector('#backdrop').addEventListener('click', (e) => {
     if (e.target.id === 'backdrop') closeModal();
   });
   root.querySelector('#save').addEventListener('click', () => {
-    store.saveSettings({ apiKey: root.querySelector('#key').value.trim(), model: root.querySelector('#model').value.trim() });
+    const k = $p.value;
+    s.provider = k;
+    s.keys = { ...(s.keys || {}), [k]: $key.value.trim() };
+    s.models = { ...(s.models || {}), [k]: $model.value.trim() };
+    delete s.apiKey;
+    delete s.model;
+    store.saveSettings(s);
     root.querySelector('#saved-msg').textContent = 'Saved. Reload the page to apply.';
   });
   root.querySelector('#clear').addEventListener('click', () => {
-    store.saveSettings({});
-    root.querySelector('#key').value = '';
-    root.querySelector('#saved-msg').textContent = 'Key removed. Demo mode is on.';
+    const k = $p.value;
+    if (s.keys) delete s.keys[k];
+    store.saveSettings(s);
+    $key.value = '';
+    root.querySelector('#saved-msg').textContent = 'Key removed.';
   });
   document.addEventListener('keydown', onModalKey);
 }
