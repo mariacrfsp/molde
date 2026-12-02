@@ -1,20 +1,20 @@
-// Main app: pages, navigation and flow.
+// Molde: fast to choose, slow to exist.
 
-import { Viewer } from './viewer.js';
 import * as store from './store.js';
-import * as ai from './ai.js';
-import { normalizeObject, normalizeSteps, scaleObject, objectHeight, partDims, round1 } from './objects.js';
-import { demoGenerate, demoEdit, demoInstructions, EXAMPLES } from './demo.js';
-import { AI_PROXY_URL, AI_PROXY_MODEL } from './config.js';
+import { KINDS, CLAYS, ADJ_LIMITS, makeForm, newSeed, randomKind, formName, measures, difficulty, pattern, clayGrams, builtHeight } from './vessel.js';
+import { VesselView, GridView } from './vessel3d.js';
+import { stagesFor, FAST, hourMs, formatDuration, formatLong } from './timeline.js';
 
-// Change the name of the app here.
-const APP_NAME = 'Feitio';
+const APP_NAME = 'Molde';
+const FIRST_BATCH = 32;
+const MORE_BATCH = 16;
+const MAX_PIECES = 160;
 
 const $view = document.getElementById('view');
 document.title = APP_NAME;
 document.getElementById('brand').textContent = APP_NAME;
 
-/* ---------- small helpers ---------- */
+/* ---------- helpers ---------- */
 
 let cleanup = [];
 const onLeave = (fn) => cleanup.push(fn);
@@ -26,24 +26,20 @@ function leave() {
   });
   cleanup = [];
 }
-
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const go = (hash) => (location.hash = hash);
+const go = (hash) => {
+  if (location.hash === hash) route();
+  else location.hash = hash;
+};
+const r1 = (n) => Math.round(n * 10) / 10;
+const LEVELS = ['', 'Very easy', 'Easy', 'Medium', 'Hard', 'Very hard'];
 
-// Which AI to use: a personal key typed in About, otherwise the site's Worker, otherwise null (demo mode).
-function aiSettings() {
-  const s = store.loadSettings();
-  if (s.apiKey && !s.keys) return { provider: 'anthropic', apiKey: s.apiKey, model: s.model }; // older settings
-  const provider = s.provider || 'gemini';
-  const apiKey = s.keys?.[provider];
-  if (apiKey) return { provider, apiKey, model: s.models?.[provider] || ai.PROVIDERS[provider].model };
-  if (AI_PROXY_URL) return { provider: 'gemini', proxy: AI_PROXY_URL, model: AI_PROXY_MODEL };
-  return null;
+function dots(n) {
+  return `<span class="dots" title="${LEVELS[n]}">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
 }
 
-function compressImage(file, max = 1024, quality = 0.82) {
+function compressImage(file, max = 1000, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => {
@@ -64,863 +60,490 @@ function compressImage(file, max = 1024, quality = 0.82) {
   });
 }
 
-// Renders an object in a hidden viewer and gives back an image (for thumbnails and PDF).
-function withOffscreenViewer(fn) {
-  const div = document.createElement('div');
-  div.className = 'offscreen';
-  document.body.appendChild(div);
-  const v = new Viewer(div, { interactive: false });
-  try {
-    return fn(v);
-  } finally {
-    v.dispose();
-    div.remove();
-  }
+/* ---------- the piece being made (one at a time) ---------- */
+
+function activePiece() {
+  return store.loadProjects().find((p) => !p.completedAt && !p.broken && !p.archived) || null;
 }
 
-/* ---------- AI or demo ---------- */
-
-async function makeObject(form) {
-  const s = aiSettings();
-  if (!s) {
-    await sleep(1200);
-    return demoGenerate(form);
-  }
-  const raw = await ai.generateObject(s, form);
-  return { ...normalizeObject(raw), reply: String(raw.reply || 'Here is a first version.') };
+function stagesOf(p) {
+  return stagesFor(p.form, p.clay);
 }
 
-async function changeObject(form, obj, message) {
-  const s = aiSettings();
-  if (!s) {
-    await sleep(700);
-    return demoEdit(obj, message);
-  }
-  const raw = await ai.editObject(s, form, obj, message);
-  return { object: normalizeObject(raw), reply: String(raw.reply || 'Updated.') };
-}
-
-async function makeSteps(form, obj) {
-  const s = aiSettings();
-  if (!s) return demoInstructions(obj);
-  const raw = await ai.generateSteps(s, form, obj);
-  return normalizeSteps(raw, obj);
+function waitEnds(p) {
+  const st = stagesOf(p)[p.stage];
+  return st.kind === 'wait' ? p.stageStartedAt + st.hours * hourMs() : null;
 }
 
 /* ---------- router ---------- */
 
+let session = null; // the forms shown on the home page: { forms, startedAt }
+
 function route() {
   leave();
   closeModal();
-  const [page, id] = location.hash.replace(/^#\/?/, '').split('/');
-  document.body.dataset.page = page || 'home';
   window.scrollTo(0, 0);
+  document.body.classList.remove('no-scroll');
+  const [page, arg] = location.hash.replace(/^#\/?/, '').split('/');
+
+  // While a piece is being made, the site only shows that piece.
+  const active = activePiece();
+  if (active && page !== 'done') return viewMaking(active.id);
+
   switch (page) {
-    case 'gallery':
-      return viewGallery();
-    case 'new':
-      return viewNew();
-    case 'project':
-      return viewBoard(id);
-    case 'build':
-      return viewBuild(id);
+    case 'piece':
+      return viewPiece(Number(arg));
     case 'done':
-      return viewDone(id);
+      return viewMaking(arg);
     default:
       return viewHome();
   }
 }
 
-function notFound() {
-  $view.innerHTML = `<section class="page narrow"><h1>Project not found</h1><p class="lead">It may have been made in another browser.</p><a class="btn primary" href="#/new">Start a new project</a></section>`;
-}
+/* ---------- home: dozens of pieces, all turning ---------- */
 
-/* ---------- home ---------- */
+function newForms(n) {
+  return Array.from({ length: n }, () => makeForm(randomKind(), newSeed()));
+}
 
 function viewHome() {
+  if (!session) session = { forms: newForms(FIRST_BATCH), startedAt: Date.now() };
+  document.body.dataset.page = 'home';
   $view.innerHTML = `
-  <section class="home">
-    <div class="hero">
-      <p class="eyebrow">Design and build objects with what you have at home</p>
-      <h1>Describe an object.<br>See it in 3D.<br>Build it by hand.</h1>
-      <p class="lead">Tell ${APP_NAME} what you need and which materials you have: boxes, jars, fabric, string, wood scraps.
-      It shapes the object with you in 3D, then turns it into clear, step-by-step instructions.
-      Along the way, some steps stop and ask you to decide.</p>
-      <a class="btn primary large" href="#/new">Let's start building</a>
+  <section class="shelf">
+    <div class="shelf-intro">
+      <p>Choose a piece. It takes a second.<br><span class="muted">Making it will take days.</span></p>
     </div>
-    <ol class="how">
-      <li>
-        <span class="how-n">01</span>
-        <h3>Describe</h3>
-        <p>What you want to make, the materials you have and the look you like. You can add a reference image.</p>
-      </li>
-      <li>
-        <span class="how-n">02</span>
-        <h3>Shape it together</h3>
-        <p>See the object in 3D and adjust it by chatting. Every version is saved, so you can always go back.</p>
-      </li>
-      <li>
-        <span class="how-n">03</span>
-        <h3>Build it</h3>
-        <p>Follow the steps, each with a 3D view of the parts involved. Some steps pause so you can make a choice.</p>
-      </li>
-    </ol>
-    <p class="tools-note">Basic tools only: scissors, craft knife, ruler, glue, tape, needle and thread.</p>
-  </section>`;
-}
-
-/* ---------- new project ---------- */
-
-function viewNew() {
-  let image = null;
-  $view.innerHTML = `
-  <section class="page narrow">
-    <p class="eyebrow">New project</p>
-    <h1>What do you want to make?</h1>
-    <form class="form" id="new-form">
-      <label>Project name
-        <input name="name" required maxlength="60" placeholder="e.g. Bedside lamp">
-      </label>
-      <label>What do you want to make?
-        <textarea name="what" required rows="3" placeholder="e.g. A small lamp for my bedside table, to read at night"></textarea>
-      </label>
-      <label>What materials do you have?
-        <textarea name="materials" required rows="3" placeholder="e.g. A glass jar, toilet roll tubes, an old t-shirt, string, a shoebox"></textarea>
-      </label>
-      <label>What look do you like? <span class="optional">optional</span>
-        <input name="look" placeholder="e.g. simple and soft, natural colours">
-      </label>
-      <div class="field">
-        <span>Reference image <span class="optional">optional</span></span>
-        <label class="upload" id="upload">
-          <input type="file" accept="image/*" hidden>
-          <span class="upload-text">Click to add an image</span>
-        </label>
-      </div>
-      <div class="form-actions">
-        <a class="btn ghost" href="#/">Cancel</a>
-        <button class="btn primary" type="submit">Create project</button>
-      </div>
-    </form>
+    <div class="shelf-grid" id="grid"></div>
+    <div class="sentinel" id="sentinel"></div>
   </section>`;
 
-  const upload = $view.querySelector('#upload');
-  upload.querySelector('input').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    image = await compressImage(file, 1024);
-    upload.innerHTML = `<img src="${image}" alt="Reference image"><button type="button" class="btn ghost small upload-remove">Remove</button>`;
-    upload.querySelector('.upload-remove').addEventListener('click', (ev) => {
-      ev.preventDefault();
-      image = null;
-      viewNew();
+  const grid = new GridView();
+  onLeave(() => grid.dispose());
+  const $grid = $view.querySelector('#grid');
+
+  function addCells(forms, offset) {
+    const html = forms
+      .map((f, i) => {
+        const k = offset + i;
+        return `<a class="cell" href="#/piece/${k}" data-k="${k}"><div class="cell-3d"></div><div class="cell-info"><span>${esc(formName(f))}</span>${dots(difficulty(f))}</div></a>`;
+      })
+      .join('');
+    $grid.insertAdjacentHTML('beforeend', html);
+    forms.forEach((f, i) => {
+      const el = $grid.querySelector(`.cell[data-k="${offset + i}"] .cell-3d`);
+      grid.add(el, f, offset + i);
     });
-  });
+  }
+  addCells(session.forms, 0);
 
-  $view.querySelector('#new-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const project = {
-      id: store.uid(),
-      name: f.get('name').trim(),
-      createdAt: Date.now(),
-      form: { what: f.get('what').trim(), materials: f.get('materials').trim(), look: f.get('look').trim(), image },
-      versions: [],
-      current: -1,
-      steps: null,
-      stepsFor: null,
-      decisions: {},
-      scale: 1,
-      photo: null,
-      saved: false,
-    };
-    if (!store.upsertProject(project)) {
-      alert('Could not save the project. Your browser storage may be full.');
-      return;
-    }
-    go(`#/project/${project.id}`);
-  });
+  // more pieces appear as you scroll: the machine never runs out
+  const io = new IntersectionObserver((entries) => {
+    if (!entries[0].isIntersecting || session.forms.length >= MAX_PIECES) return;
+    const more = newForms(MORE_BATCH);
+    const offset = session.forms.length;
+    session.forms.push(...more);
+    addCells(more, offset);
+  }, { rootMargin: '400px' });
+  io.observe($view.querySelector('#sentinel'));
+  onLeave(() => io.disconnect());
 }
 
-/* ---------- project board (3D + chat + history) ---------- */
+/* ---------- a piece: render + small table ---------- */
 
-function viewBoard(id) {
-  const p = store.getProject(id);
-  if (!p) return notFound();
-  let alive = true;
-  onLeave(() => (alive = false));
+function viewPiece(k) {
+  const base = session?.forms?.[k];
+  if (!base) return go('#/');
+  document.body.dataset.page = 'piece';
+  const form = JSON.parse(JSON.stringify(base));
+  let clay = 'kiln';
+  const STEP = 0.05;
+  const LIM = ADJ_LIMITS;
+  const flat = KINDS[form.type].family === 'flat';
 
   $view.innerHTML = `
-  <section class="board">
-    <div class="board-main">
-      <div class="board-head">
-        <div>
-          <p class="eyebrow">Project</p>
-          <h2>${esc(p.name)}</h2>
-        </div>
-        <div class="board-actions">
-          <button class="btn ghost small" data-act="explode" type="button">Exploded view</button>
-          <button class="btn ghost small" data-act="reset" type="button">Reset view</button>
-          <button class="btn primary small" data-act="build" type="button" disabled>Ready to build</button>
-        </div>
-      </div>
-      <div class="canvas-wrap">
-        <div class="canvas" id="canvas"></div>
-        <div class="canvas-status" id="status" hidden></div>
-        <div class="canvas-info" id="info"></div>
-      </div>
-      <form class="chatbar" id="chat">
-        <input id="msg" autocomplete="off" placeholder="Ask for a change, e.g. make it taller, use the jar as the base">
-        <button class="btn primary small" type="submit">Send</button>
-      </form>
-      ${aiSettings() ? '' : `<p class="demo-note">Demo mode: a few fixed templates and simple edits. Add a free AI key in About so it understands any object and material.</p>`}
+  <section class="detail">
+    <div class="detail-view"><div class="canvas" id="canvas"></div><p class="hint">Drag to turn</p></div>
+    <div class="detail-panel">
+      <a class="back-link" href="#/">← All pieces</a>
+      <p class="eyebrow">${esc(KINDS[form.type].label)} · cut from slabs</p>
+      <h1 class="piece-name">${esc(formName(form))}</h1>
+
+      <table class="spec">
+        <tr><th>Difficulty</th><td colspan="2" id="diff"></td></tr>
+        <tr><th>Height</th><td id="v-h"></td><td>${stepper('h')}</td></tr>
+        <tr><th>Width</th><td id="v-w"></td><td>${stepper('w')}</td></tr>
+        <tr><th>Opening</th><td id="v-open"></td><td>${stepper('open')}</td></tr>
+        ${form.hole ? `<tr><th>Hole</th><td id="v-hole"></td><td>${stepper('hole')}</td></tr>` : ''}
+        ${flat ? `<tr><th>Depth</th><td colspan="2">${r1(form.D)} cm</td></tr>` : ''}
+        <tr><th>Clay</th><td colspan="2">
+          <div class="seg" id="clay">
+            <button type="button" data-v="kiln" class="on">Kiln</button>
+            <button type="button" data-v="air">Air-dry</button>
+          </div></td></tr>
+        <tr><th>You need</th><td colspan="2" id="need"></td></tr>
+      </table>
+
+      <button class="btn primary large block" id="download" type="button">Download pattern</button>
+      <p class="muted small center">Once you download it, the making begins. One piece at a time.</p>
     </div>
-    <aside class="history">
-      <h3>History</h3>
-      <ol id="hist"></ol>
-    </aside>
   </section>`;
 
-  const viewer = new Viewer($view.querySelector('#canvas'));
-  onLeave(() => viewer.dispose());
-
-  const $status = $view.querySelector('#status');
-  const $info = $view.querySelector('#info');
-  const $hist = $view.querySelector('#hist');
-  const $build = $view.querySelector('[data-act="build"]');
-  const $explode = $view.querySelector('[data-act="explode"]');
-  const $chat = $view.querySelector('#chat');
-  const $msg = $view.querySelector('#msg');
-  let busy = false;
-
-  function status(html) {
-    $status.hidden = !html;
-    $status.innerHTML = html || '';
+  function stepper(key) {
+    return `<span class="stepper"><button type="button" data-k="${key}" data-d="-1" aria-label="Less">−</button><button type="button" data-k="${key}" data-d="1" aria-label="More">+</button></span>`;
   }
 
-  function renderHistory(pendingText) {
-    $hist.innerHTML =
-      p.versions
-        .map(
-          (v, i) => `
-      <li class="hist-item ${i === p.current ? 'active' : ''}" data-i="${i}">
-        <span class="hist-n">v${i + 1}</span>
-        <p class="hist-prompt">${esc(v.prompt)}</p>
-        <p class="hist-reply">${esc(v.reply)}</p>
-      </li>`
-        )
-        .join('') +
-      (pendingText ? `<li class="hist-item pending"><p class="hist-prompt">${esc(pendingText)}</p><p class="hist-reply">Thinking…</p></li>` : '');
-    $hist.scrollTop = $hist.scrollHeight;
+  const view = new VesselView($view.querySelector('#canvas'), { autoRotate: true });
+  onLeave(() => view.dispose());
+  view.setForm(form);
+  view.setLook('glazed');
+
+  function refresh(refit = false) {
+    view.setForm(form, { fit: refit });
+    const m = measures(form);
+    const d = flat ? '' : 'Ø ';
+    $view.querySelector('#v-h').textContent = `${r1(m.height)} cm`;
+    $view.querySelector('#v-w').textContent = `${d}${r1(m.width)} cm`;
+    $view.querySelector('#v-open').textContent = `${d}${r1(m.open)} cm`;
+    if (m.hole) $view.querySelector('#v-hole').textContent = `Ø ${r1(m.hole)} cm`;
+    const lv = difficulty(form);
+    $view.querySelector('#diff').innerHTML = `${dots(lv)} <span class="muted">${LEVELS[lv]}</span>`;
+    const g = clayGrams(form, clay);
+    const n = pattern(form, clay).blocks.length;
+    $view.querySelector('#need').textContent = `about ${g >= 1000 ? (g / 1000).toFixed(1) + ' kg' : g + ' g'} of clay · ${n} paper pattern${n === 1 ? '' : 's'}`;
+    $view.querySelectorAll('.stepper button').forEach((b) => {
+      const v = form.adj[b.dataset.k] ?? 1;
+      b.disabled = b.dataset.d === '1' ? v >= LIM[1] - 1e-6 : v <= LIM[0] + 1e-6;
+    });
   }
+  refresh(true);
 
-  function show(i) {
-    p.current = i;
-    store.upsertProject(p);
-    const obj = p.versions[i].object;
-    viewer.setObject(obj);
-    $info.textContent = `${obj.parts.length} parts · ${round1(objectHeight(obj))} cm tall`;
-    $build.disabled = false;
-    renderHistory();
-  }
-
-  $hist.addEventListener('click', (e) => {
-    const li = e.target.closest('.hist-item[data-i]');
-    if (li && !busy) show(Number(li.dataset.i));
-  });
-
-  async function first() {
-    busy = true;
-    status('<span class="spinner"></span> Shaping your object…');
-    renderHistory('Initial brief');
-    try {
-      const obj = await makeObject(p.form);
-      if (!alive) return;
-      const { reply, ...object } = obj;
-      p.versions.push({ prompt: `Initial brief: ${p.form.what}`, reply, object, at: Date.now() });
-      status('');
-      show(0);
-    } catch (err) {
-      if (!alive) return;
-      renderHistory();
-      status(`<p>${esc(err.message)}</p><button class="btn primary small" id="retry" type="button">Try again</button>`);
-      $status.querySelector('#retry').addEventListener('click', first);
-    } finally {
-      busy = false;
+  $view.querySelector('.spec').addEventListener('click', (e) => {
+    const b = e.target.closest('.stepper button');
+    if (b) {
+      const k2 = b.dataset.k;
+      form.adj[k2] = Math.min(LIM[1], Math.max(LIM[0], Math.round(((form.adj[k2] ?? 1) + STEP * Number(b.dataset.d)) * 100) / 100));
+      refresh(false);
     }
-  }
-
-  $chat.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const text = $msg.value.trim();
-    if (!text || busy || p.current < 0) return;
-    busy = true;
-    $msg.value = '';
-    $msg.disabled = true;
-    renderHistory(text);
-    try {
-      const { object, reply } = await changeObject(p.form, p.versions[p.current].object, text);
-      if (!alive) return;
-      p.versions.push({ prompt: text, reply, object, at: Date.now() });
-      show(p.versions.length - 1);
-    } catch (err) {
-      if (!alive) return;
-      renderHistory();
-      status(`<p>${esc(err.message)}</p><button class="btn ghost small" id="ok" type="button">OK</button>`);
-      $status.querySelector('#ok').addEventListener('click', () => status(''));
-      $msg.value = text;
-    } finally {
-      busy = false;
-      $msg.disabled = false;
-      $msg.focus();
+    const c = e.target.closest('#clay button');
+    if (c) {
+      clay = c.dataset.v;
+      $view.querySelectorAll('#clay button').forEach((x) => x.classList.toggle('on', x === c));
+      refresh(false);
     }
   });
 
-  $explode.addEventListener('click', () => {
-    const on = viewer.explode === 0;
-    viewer.setExplode(on ? 0.6 : 0);
-    $explode.classList.toggle('on', on);
-  });
-  $view.querySelector('[data-act="reset"]').addEventListener('click', () => viewer.frame());
-  $build.addEventListener('click', () => go(`#/build/${p.id}`));
-
-  if (!p.versions.length) first();
-  else show(p.current >= 0 ? p.current : p.versions.length - 1);
-}
-
-/* ---------- build: thinking + steps + decisions ---------- */
-
-function buildObject(p) {
-  const base = p.versions[p.current].object;
-  return p.scale && p.scale !== 1 ? scaleObject(base, 1, p.scale, 1) : base;
-}
-
-async function viewBuild(id) {
-  const p = store.getProject(id);
-  if (!p) return notFound();
-  if (p.current < 0) return go(`#/project/${id}`);
-  let alive = true;
-  onLeave(() => (alive = false));
-
-  if (!p.steps || p.stepsFor !== p.current) {
-    const phrases = [
-      'Reading your materials…',
-      'Splitting the object into parts…',
-      'Working out the order…',
-      'Finding the choices that are yours to make…',
-      'Preparing each step…',
-    ];
-    $view.innerHTML = `
-    <section class="thinking">
-      <span class="spinner large"></span>
-      <p id="phrase">${phrases[0]}</p>
-    </section>`;
-    let k = 0;
-    const timer = setInterval(() => {
-      k = (k + 1) % phrases.length;
-      const el = document.getElementById('phrase');
-      if (el) el.textContent = phrases[k];
-    }, 1100);
-    onLeave(() => clearInterval(timer));
-
-    try {
-      const [steps] = await Promise.all([makeSteps(p.form, p.versions[p.current].object), sleep(3000)]);
-      clearInterval(timer);
-      if (!alive) return;
-      p.steps = steps;
-      p.stepsFor = p.current;
-      p.decisions = {};
-      p.scale = 1;
-      store.upsertProject(p);
-    } catch (err) {
-      clearInterval(timer);
-      if (!alive) return;
-      $view.innerHTML = `
-      <section class="page narrow">
-        <h1>Something went wrong</h1>
-        <p class="lead">${esc(err.message)}</p>
-        <div class="form-actions">
-          <a class="btn ghost" href="#/project/${p.id}">Back to the model</a>
-          <button class="btn primary" id="retry" type="button">Try again</button>
-        </div>
-      </section>`;
-      $view.querySelector('#retry').addEventListener('click', () => viewBuild(id));
-      return;
-    }
-  }
-  renderSteps(p);
-}
-
-function renderSteps(p) {
-  let alive = true;
-  onLeave(() => (alive = false));
-  const steps = p.steps;
-  const total = steps.length;
-  const realSteps = steps.filter((s) => s.type === 'step').length;
-  let index = 0;
-
-  $view.innerHTML = `
-  <section class="steps">
-    <div class="steps-view">
-      <div class="canvas" id="canvas"></div>
-    </div>
-    <div class="steps-panel">
-      <a class="back-link" href="#/project/${p.id}">← Back to the model</a>
-      <p class="eyebrow" id="count"></p>
-      <h2 id="title"></h2>
-      <p class="step-text" id="text"></p>
-      <ol class="actions" id="actions"></ol>
-      <div class="step-meta" id="meta"></div>
-      <p class="tip" id="tip"></p>
-      <p class="warning" id="warning"></p>
-      <h4 class="partlist-title" id="partlist-title">Parts in this step</h4>
-      <ul class="partlist" id="partlist"></ul>
-      <div class="steps-nav">
-        <button class="btn ghost" id="prev" type="button">Back</button>
-        <button class="btn primary" id="next" type="button">Next</button>
-      </div>
-      <ol class="step-dots" id="dots"></ol>
-    </div>
-  </section>
-  <div class="decision" id="decision" hidden></div>`;
-
-  const viewer = new Viewer($view.querySelector('#canvas'));
-  onLeave(() => viewer.dispose());
-  viewer.setObject(buildObject(p));
-
-  const $ = (sel) => $view.querySelector(sel);
-  const $decision = $('#decision');
-  let dViewer = null;
-  const closeDecisionViewer = () => {
-    dViewer?.dispose();
-    dViewer = null;
-  };
-  onLeave(closeDecisionViewer);
-
-  function dots() {
-    $('#dots').innerHTML = steps
-      .map((s, i) => `<li class="${i === index ? 'current' : ''} ${s.type === 'decision' ? 'decision-dot' : ''} ${i < index ? 'past' : ''}" data-i="${i}"></li>`)
-      .join('');
-  }
-  $('#dots').addEventListener('click', (e) => {
-    const li = e.target.closest('li[data-i]');
-    if (li) showStep(Number(li.dataset.i));
-  });
-
-  function stepNumber(i) {
-    return steps.slice(0, i + 1).filter((s) => s.type === 'step').length;
-  }
-
-  function showStep(i) {
-    if (!alive) return;
-    index = Math.max(0, Math.min(total - 1, i));
-    const s = steps[index];
-    dots();
-    if (s.type === 'decision') return showDecision(s);
-
-    $decision.hidden = true;
-    document.body.classList.remove('no-scroll');
-    $view.querySelector('.steps-panel').scrollTop = 0;
-    closeDecisionViewer();
-
-    const obj = buildObject(p);
-    viewer.setObject(obj, { fit: false });
-    viewer.setHighlight(s.parts.length && s.parts.length < obj.parts.length ? s.parts : null);
-    $('#count').textContent = `Step ${stepNumber(index)} of ${realSteps}`;
-    $('#title').textContent = s.title;
-    $('#text').textContent = s.text;
-    $('#actions').innerHTML = (s.actions || []).map((a) => `<li>${esc(a)}</li>`).join('');
-    $('#meta').innerHTML =
-      (s.tools || []).map((t) => `<span class="chip">${esc(t)}</span>`).join('') +
-      (s.minutes ? `<span class="chip time">~${s.minutes} min</span>` : '');
-    $('#tip').hidden = !s.tip;
-    $('#tip').innerHTML = s.tip ? `<strong>Tip</strong>${esc(s.tip)}` : '';
-    $('#warning').hidden = !s.warning;
-    $('#warning').innerHTML = s.warning ? `<strong>Careful</strong>${esc(s.warning)}` : '';
-    const parts = obj.parts.filter((pt) => s.parts.includes(pt.id));
-    $('#partlist-title').hidden = !parts.length;
-    $('#partlist').innerHTML = parts
-      .map(
-        (pt) =>
-          `<li><strong>${esc(pt.name)}</strong><span>${esc(pt.material)}${pt.note ? ` · ${esc(pt.note)}` : ''}</span><span class="dims">${esc(partDims(pt))}</span></li>`
-      )
-      .join('');
-    $('#prev').disabled = index === 0;
-    $('#next').textContent = index === total - 1 ? 'Finish' : 'Next';
-  }
-
-  function showDecision(s) {
-    const i = index;
-    const saved = p.decisions[i];
-    const base = p.versions[p.current].object;
-    const baseH = objectHeight(base);
-    document.body.classList.add('no-scroll');
-    $decision.hidden = false;
-    $decision.innerHTML = `
-      <div class="decision-inner ${s.kind === 'slider' ? 'with-canvas' : ''}">
-        <div class="decision-text">
-          <p class="eyebrow">Your call</p>
-          <h2>${esc(s.title)}</h2>
-          <p class="decision-q">${esc(s.question)}</p>
-          ${
-            s.kind === 'slider'
-              ? `<div class="decision-slider">
-                   <input type="range" id="range" min="${s.param.min}" max="${s.param.max}" step="0.01" value="${p.scale || 1}">
-                   <output id="out"></output>
-                 </div>`
-              : `<textarea id="answer" rows="4" placeholder="Write your decision…">${esc(saved?.answer || '')}</textarea>`
-          }
-          <div class="decision-nav">
-            <button class="btn outline-light" id="d-back" type="button">Back</button>
-            <button class="btn light" id="d-next" type="button" ${saved ? '' : 'disabled'}>Continue</button>
-          </div>
-        </div>
-        ${s.kind === 'slider' ? '<div class="decision-canvas" id="dcanvas"></div>' : ''}
-      </div>`;
-
-    const $next = $decision.querySelector('#d-next');
-    $decision.querySelector('#d-back').addEventListener('click', () => showStep(i - 1));
-
-    let answer = saved?.answer || '';
-    if (s.kind === 'slider') {
-      closeDecisionViewer();
-      dViewer = new Viewer($decision.querySelector('#dcanvas'));
-      dViewer.setObject(buildObject(p));
-      const $range = $decision.querySelector('#range');
-      const $out = $decision.querySelector('#out');
-      const update = (refit) => {
-        const f = Number($range.value);
-        $out.textContent = `${Math.round(baseH * f)} cm tall`;
-        answer = $out.textContent;
-        dViewer.setObject(scaleObject(base, 1, f, 1), { fit: refit });
-      };
-      update(true);
-      $range.addEventListener('input', () => {
-        update(false);
-        $next.disabled = false;
-      });
-      $next.addEventListener('click', () => {
-        p.scale = Number($range.value);
-        p.decisions[i] = { title: s.title, question: s.question, answer };
-        store.upsertProject(p);
-        showStep(i + 1);
-      });
-    } else {
-      const $answer = $decision.querySelector('#answer');
-      $answer.addEventListener('input', () => {
-        $next.disabled = !$answer.value.trim();
-      });
-      $next.addEventListener('click', () => {
-        p.decisions[i] = { title: s.title, question: s.question, answer: $answer.value.trim() };
-        store.upsertProject(p);
-        showStep(i + 1);
-      });
-      setTimeout(() => $answer.focus(), 50);
-    }
-    $('#count').textContent = '';
-  }
-
-  $('#prev').addEventListener('click', () => showStep(index - 1));
-  $('#next').addEventListener('click', () => {
-    if (index === total - 1) go(`#/done/${p.id}`);
-    else showStep(index + 1);
-  });
-  onLeave(() => document.body.classList.remove('no-scroll'));
-
-  showStep(0);
-  viewer.frame();
-}
-
-/* ---------- done ---------- */
-
-function viewDone(id) {
-  const p = store.getProject(id);
-  if (!p) return notFound();
-  if (p.current < 0) return go(`#/project/${id}`);
-  const obj = buildObject(p);
-  const materials = [...new Set(obj.parts.map((pt) => pt.material).filter(Boolean))];
-  const decisions = Object.entries(p.decisions || {}).sort((a, b) => a[0] - b[0]).map(([, d]) => d);
-  const realSteps = (p.steps || []).filter((s) => s.type === 'step').length;
-  const minutes = (p.steps || []).reduce((t, s) => t + (s.minutes || 0), 0);
-
-  $view.innerHTML = `
-  <section class="page done">
-    <p class="eyebrow">Ready</p>
-    <h1>${esc(p.name)}</h1>
-    <p class="lead">${esc(obj.summary)}</p>
-
-    <div class="compare">
-      <figure>
-        <div class="canvas" id="canvas"></div>
-        <figcaption>Generated model</figcaption>
-      </figure>
-      <figure>
-        <label class="photo-slot" id="photo">
-          <input type="file" accept="image/*" hidden>
-          ${p.photo ? `<img src="${p.photo}" alt="Photo of the built object">` : '<span>Add a photo of the object you built</span>'}
-        </label>
-        <figcaption>Built object</figcaption>
-      </figure>
-    </div>
-
-    <div class="summary-cols">
-      <div>
-        <h3>Generated</h3>
-        <ul class="plain">
-          <li>${obj.parts.length} parts, ${realSteps} steps${minutes ? `, about ${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}` : ''}</li>
-          <li>${round1(objectHeight(obj))} cm tall</li>
-          ${materials.map((m) => `<li>${esc(m)}</li>`).join('')}
-        </ul>
-      </div>
-      <div>
-        <h3>Your choices</h3>
-        ${
-          decisions.length
-            ? `<ul class="plain choices">${decisions.map((d) => `<li><strong>${esc(d.title)}</strong>${esc(d.answer)}</li>`).join('')}</ul>`
-            : '<p class="muted">No choices recorded yet.</p>'
+  $view.querySelector('#download').addEventListener('click', () => {
+    confirmModal(
+      'Begin this piece?',
+      `When you download the pattern, ${APP_NAME} starts making it with you, step by step, at the speed of clay. The site stays locked on this piece until it exists.`,
+      'Download and begin',
+      () => {
+        const now = Date.now();
+        const p = {
+          id: store.uid(),
+          form,
+          clay,
+          method: 'slab',
+          genStartedAt: session?.startedAt || now,
+          chosenAt: now,
+          formsSeen: session?.forms.length || 0,
+          stage: 0,
+          stageStartedAt: now,
+          log: {},
+          photos: [],
+          completedAt: null,
+          broken: false,
+          image: view.snapshot(1000, 800),
+        };
+        if (!store.upsertProject(p)) {
+          alert('Could not save. Your browser storage may be full.');
+          return;
         }
-      </div>
-    </div>
+        session = null;
+        printPattern(p, () => go('#/'));
+      }
+    );
+  });
+}
 
-    <div class="form-actions">
-      <a class="btn ghost" href="#/project/${p.id}">Back to the model</a>
-      <a class="btn ghost" href="#/build/${p.id}">Back to the steps</a>
-      <button class="btn ghost" id="pdf" type="button">Export PDF</button>
-      <button class="btn primary" id="save" type="button">${p.saved ? 'Saved to gallery ✓' : 'Save to gallery'}</button>
+/* ---------- making: the slow part ---------- */
+
+function viewMaking(id) {
+  const p = store.getProject(id);
+  if (!p) return go('#/');
+  document.body.dataset.page = 'making';
+  const stages = stagesOf(p);
+  const name = formName(p.form);
+  const lv = difficulty(p.form);
+
+  $view.innerHTML = `
+  <section class="making">
+    <div class="making-view">
+      <div class="canvas" id="canvas"></div>
+      <div class="badge" id="badge"></div>
+    </div>
+    <div class="making-panel">
+      <p class="eyebrow">${esc(CLAYS[p.clay].label)} · cut from slabs</p>
+      <h2>${esc(name)}</h2>
+      <p class="diff-line">${dots(lv)} <span class="muted">${LEVELS[lv]}</span></p>
+
+      <div class="stats">
+        <div><span>Chosen in</span><strong>${esc(formatLong(p.chosenAt - p.genStartedAt))}</strong><em>out of ${p.formsSeen} pieces</em></div>
+        <div><span id="making-label">Making for</span><strong id="making"></strong><em id="making-sub"></em></div>
+      </div>
+
+      <ol class="timeline" id="tl"></ol>
+      <div class="stage-card" id="card"></div>
+
+      <div class="making-foot">
+        <button class="link-btn" id="again" type="button">Download the pattern again</button>
+        ${p.completedAt || p.broken ? '' : '<button class="link-btn" id="broke" type="button">It broke</button>'}
+      </div>
     </div>
   </section>`;
 
-  const viewer = new Viewer($view.querySelector('#canvas'));
-  onLeave(() => viewer.dispose());
-  viewer.setObject(obj);
+  const view = new VesselView($view.querySelector('#canvas'));
+  onLeave(() => view.dispose());
+  view.setForm(p.form);
+  const $ = (s) => $view.querySelector(s);
 
-  const $photo = $view.querySelector('#photo');
-  $photo.querySelector('input').addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    p.photo = await compressImage(file, 900, 0.8);
-    if (!store.upsertProject(p)) {
-      alert('Could not save the photo. Your browser storage may be full.');
+  $('#again').addEventListener('click', () => printPattern(p));
+  $('#broke')?.addEventListener('click', () =>
+    confirmModal('Did it break?', 'It happens to every potter: pieces crack while drying or in the kiln. The piece will be kept as broken, and the site will unlock.', 'Yes, it broke', () => {
+      p.broken = true;
+      p.brokenAt = Date.now();
+      p.brokenStage = stages[p.stage]?.title;
+      store.upsertProject(p);
+      go('#/');
+    })
+  );
+
+  function renderTimeline() {
+    $('#tl').innerHTML = stages
+      .map((st, i) => {
+        const done = p.completedAt || i < p.stage;
+        const cur = !p.completedAt && i === p.stage;
+        const log = p.log[st.id];
+        const dur = done && log ? formatLong(log.end - log.start) : st.kind === 'wait' ? `${st.hours} h` : '';
+        return `<li class="${done ? 'done' : ''} ${cur ? 'current' : ''}"><span class="dot"></span><span class="tl-title">${esc(st.title)}</span><span class="tl-time">${esc(dur)}</span></li>`;
+      })
+      .join('');
+  }
+
+  function renderCard() {
+    renderTimeline();
+    const $card = $('#card');
+    if (p.completedAt) {
+      view.setLook('glazed');
+      $card.innerHTML = `
+        <p class="eyebrow">Finished</p>
+        <h3>It exists.</h3>
+        <p class="big-line">Chosen in ${esc(formatLong(p.chosenAt - p.genStartedAt))}.<br>Made in ${esc(formatLong(p.completedAt - p.chosenAt))}.</p>
+        <div class="photos">${p.photos.map((ph) => `<img src="${ph}" alt="">`).join('')}</div>
+        <a class="btn primary block" href="#/">Choose another piece</a>`;
+      tick();
       return;
     }
-    viewDone(id);
-  });
 
-  $view.querySelector('#save').addEventListener('click', (e) => {
-    p.saved = true;
-    if (store.upsertProject(p)) e.target.textContent = 'Saved to gallery ✓';
-    else alert('Could not save. Your browser storage may be full.');
-  });
+    const st = stages[p.stage];
+    view.setLook(st.look);
+    const log = p.log[st.id] || {};
+    let body = `<p class="eyebrow">Step ${p.stage + 1} of ${stages.length}</p><h3>${esc(st.title)}</h3><p>${esc(st.text)}</p>`;
+    if (st.tip) body += `<p class="tip"><strong>Tip</strong>${esc(st.tip)}</p>`;
+    if (st.kind === 'wait') {
+      body += `<div class="countdown"><strong id="cd"></strong><div class="bar"><span id="bar"></span></div><p class="muted small" id="cd-note"></p></div>`;
+    }
+    if (st.kind === 'present') {
+      body += `<div class="photos" id="photos">${p.photos.map((ph) => `<img src="${ph}" alt="">`).join('')}</div>
+        <label class="photo-in"><input type="file" accept="image/*" multiple hidden><span>Add photos of your piece</span></label>
+        <button class="btn primary block" id="finish" type="button" ${p.photos.length ? '' : 'disabled'}>Finish</button>`;
+    } else {
+      body += `<label class="photo-in">${log.photo ? `<img src="${log.photo}" alt="">` : ''}<input type="file" accept="image/*" hidden><span>Add a photo of this step (optional)</span></label>
+        <button class="btn primary block" id="next" type="button">${st.kind === 'wait' ? 'Ready, next step' : 'Done, next step'}</button>`;
+    }
+    $card.innerHTML = body;
 
-  $view.querySelector('#pdf').addEventListener('click', () => exportPdf(p));
+    $card.querySelector('.photo-in input')?.addEventListener('change', async (e) => {
+      const files = [...e.target.files];
+      if (!files.length) return;
+      if (st.kind === 'present') {
+        for (const f of files.slice(0, 6 - p.photos.length)) p.photos.push(await compressImage(f, 900, 0.78));
+      } else {
+        p.log[st.id] = { ...(p.log[st.id] || {}), photo: await compressImage(files[0], 700, 0.75) };
+      }
+      if (!store.upsertProject(p)) alert('Could not save the photo. Your browser storage may be full.');
+      renderCard();
+    });
+    $card.querySelector('#next')?.addEventListener('click', () => {
+      const now = Date.now();
+      p.log[st.id] = { ...(p.log[st.id] || {}), start: p.stageStartedAt, end: now };
+      p.stage += 1;
+      p.stageStartedAt = now;
+      store.upsertProject(p);
+      renderCard();
+    });
+    $card.querySelector('#finish')?.addEventListener('click', () => {
+      const now = Date.now();
+      p.log[st.id] = { start: p.stageStartedAt, end: now };
+      p.completedAt = now;
+      store.upsertProject(p);
+      go(`#/done/${p.id}`);
+    });
+    tick();
+  }
+
+  function tick() {
+    const end = p.completedAt || p.brokenAt || Date.now();
+    $('#making').textContent = formatDuration(end - p.chosenAt);
+    $('#making-label').textContent = p.completedAt ? 'Made in' : 'Making for';
+    $('#making-sub').textContent = p.completedAt ? 'finished' : 'and counting';
+    if (p.completedAt) {
+      $('#badge').textContent = 'Finished';
+      return;
+    }
+    const st = stages[p.stage];
+    if (st.kind === 'wait') {
+      const total = st.hours * hourMs();
+      const left = waitEnds(p) - Date.now();
+      $('#badge').textContent = left > 0 ? `${st.title} · ${formatDuration(left)} left` : `${st.title} · ready`;
+      const $cd = $view.querySelector('#cd');
+      if ($cd) {
+        $cd.textContent = left > 0 ? formatDuration(left) : 'Ready';
+        $view.querySelector('#bar').style.width = `${Math.min(100, (100 * (total - Math.max(0, left))) / total)}%`;
+        $view.querySelector('#cd-note').textContent = left > 0 ? "The clay needs this time. You can't skip it." : 'Check the piece. If it is ready, move on.';
+      }
+      const $next = $view.querySelector('#next');
+      if ($next) $next.disabled = left > 0;
+    } else {
+      $('#badge').textContent = st.title;
+    }
+  }
+
+  renderCard();
+  const timer = setInterval(tick, 1000);
+  onLeave(() => clearInterval(timer));
 }
 
-/* ---------- PDF (print) ---------- */
+/* ---------- the pattern PDF (printed from the browser) ---------- */
 
-function exportPdf(p) {
-  const obj = buildObject(p);
-  const steps = p.steps || [];
-  const images = withOffscreenViewer((v) => {
-    v.setObject(obj);
-    const out = { cover: v.snapshot(1000, 700) };
-    steps.forEach((s, i) => {
-      if (s.type !== 'step') return;
-      v.setHighlight(s.parts.length && s.parts.length < obj.parts.length ? s.parts : null);
-      out[i] = v.snapshot(900, 620);
-    });
-    return out;
-  });
+function printPattern(p, after) {
+  const name = formName(p.form);
+  const m = measures(p.form);
+  const flat = KINDS[p.form.type].family === 'flat';
+  const lv = difficulty(p.form);
+  const stages = stagesOf(p);
+  const { blocks } = pattern(p.form, p.clay, name);
+  const g = clayGrams(p.form, p.clay);
+  const shrink = Math.round(CLAYS[p.clay].shrink * 100);
+  const tools = ['Rolling pin', 'Two wooden strips about 7 mm thick (to roll even slabs)', 'Craft knife or needle tool', 'Scoring tool or fork, and slip', 'Sponge', 'Scissors and the printed pattern'];
+  const size = flat
+    ? `${r1(m.height)} cm tall · ${r1(m.width)} cm wide · ${r1(m.depth)} cm deep`
+    : `${r1(m.height)} cm tall · Ø ${r1(m.width)} cm`;
 
-  let n = 0;
-  const body = steps
-    .map((s, i) => {
-      if (s.type === 'decision') {
-        const d = p.decisions?.[i];
-        return `<div class="p-decision"><p class="p-label">Your call · ${esc(s.title)}</p><p>${esc(s.question)}</p>${
-          d ? `<p class="p-answer">${esc(d.answer)}</p>` : '<p class="p-blank"></p>'
-        }</div>`;
-      }
-      n += 1;
-      const parts = obj.parts.filter((pt) => s.parts.includes(pt.id));
-      return `<div class="p-step"><img src="${images[i]}" alt=""><div><p class="p-label">Step ${n}${s.minutes ? ` · ~${s.minutes} min` : ''}</p><h3>${esc(s.title)}</h3><p>${esc(s.text)}</p>${
-        s.actions?.length ? `<ol>${s.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ol>` : ''
-      }${s.tools?.length ? `<p class="p-label">Tools: ${esc(s.tools.join(', '))}</p>` : ''}${s.tip ? `<p class="p-tip">Tip: ${esc(s.tip)}</p>` : ''}${
-        s.warning ? `<p class="p-tip">Careful: ${esc(s.warning)}</p>` : ''
-      }<ul class="p-parts">${parts.map((pt) => `<li>${esc(pt.name)}: ${esc(pt.material)}, ${esc(partDims(pt))}</li>`).join('')}</ul></div></div>`;
-    })
-    .join('');
+  const html = `
+    <div class="p-page">
+      <p class="p-label">${APP_NAME}</p>
+      <h1 class="p-title">${esc(name)}</h1>
+      ${p.image ? `<img class="p-img" src="${p.image}" alt="">` : ''}
+      <table class="p-spec">
+        <tr><th>Difficulty</th><td>${'●'.repeat(lv)}${'○'.repeat(5 - lv)} ${LEVELS[lv]}</td></tr>
+        <tr><th>Method</th><td>Slab building: every part is cut flat from the paper pattern, then joined.</td></tr>
+        <tr><th>Finished size</th><td>${size}</td></tr>
+        <tr><th>Built size</th><td>${builtHeight(p.form, p.clay)} cm tall. The patterns are already ${shrink}% bigger, for shrinkage.</td></tr>
+        <tr><th>Clay</th><td>${esc(CLAYS[p.clay].label)} · about ${g} g</td></tr>
+        <tr><th>Pattern</th><td>${blocks.length} pieces of paper to cut</td></tr>
+        <tr><th>Tools</th><td>${tools.map(esc).join(' · ')}</td></tr>
+      </table>
+      <p class="p-note">Print at 100% (“Actual size”), not “fit to page”. Cut the paper along the red lines, lay it on the slab and cut round it.</p>
+    </div>
+    <div class="p-page p-flow">
+      <p class="p-label">${APP_NAME} · ${esc(name)} · pattern</p>
+      ${blocks.map((b) => `<div class="p-block">${b}</div>`).join('')}
+      <p class="p-note">Roll slabs about 7 mm thick. Score and add slip on every edge you join.</p>
+    </div>
+    <div class="p-page">
+      <p class="p-label">${APP_NAME} · ${esc(name)} · steps</p>
+      <ol class="p-steps">${stages.map((s) => `<li><strong>${esc(s.title)}</strong>${s.kind === 'wait' ? ` · wait at least ${s.hours} h` : ''}<br>${esc(s.text)}${s.tip ? `<br><em>${esc(s.tip)}</em>` : ''}</li>`).join('')}</ol>
+    </div>`;
 
   const root = document.getElementById('print-root');
-  root.innerHTML = `
-    <div class="p-cover">
-      <p class="p-label">${APP_NAME}</p>
-      <h1>${esc(p.name)}</h1>
-      <p>${esc(obj.summary)}</p>
-      <img src="${images.cover}" alt="">
-      <h3>Materials</h3>
-      <ul>${obj.parts.map((pt) => `<li>${esc(pt.name)}: ${esc(pt.material)}, ${esc(partDims(pt))}</li>`).join('')}</ul>
-    </div>
-    ${body}`;
+  root.innerHTML = html;
+  let called = false;
   const done = () => {
+    if (called) return;
+    called = true;
     root.innerHTML = '';
     window.removeEventListener('afterprint', done);
+    after?.();
   };
   window.addEventListener('afterprint', done);
-  setTimeout(() => window.print(), 100);
+  setTimeout(() => {
+    window.print();
+    setTimeout(done, 500); // some browsers do not fire afterprint
+  }, 200);
 }
 
-/* ---------- gallery ---------- */
-
-function viewGallery() {
-  const saved = store.loadProjects().filter((p) => p.saved && p.current >= 0);
-  $view.innerHTML = `
-  <section class="page">
-    <h1>Gallery</h1>
-    <p class="lead">Objects made with ${APP_NAME}. Open one of your saved projects, or start from an example.</p>
-    ${saved.length ? '<h3 class="section-title">Your objects</h3><div class="cards" id="saved"></div>' : ''}
-    <h3 class="section-title">Examples</h3>
-    <div class="cards" id="examples"></div>
-  </section>`;
-
-  const thumbs = withOffscreenViewer((v) => {
-    const shot = (o) => {
-      v.setObject(o);
-      return v.snapshot(600, 450);
-    };
-    return {
-      saved: saved.map((p) => (p.photo ? null : shot(buildObject(p)))),
-      examples: EXAMPLES.map((e) => shot(e.object)),
-    };
-  });
-
-  const card = (img, title, text, attrs) =>
-    `<button class="card" type="button" ${attrs}><img src="${img}" alt=""><div><h4>${esc(title)}</h4><p>${esc(text)}</p></div></button>`;
-
-  if (saved.length) {
-    const $saved = $view.querySelector('#saved');
-    $saved.innerHTML = saved
-      .map((p, i) => card(p.photo || thumbs.saved[i], p.name, p.versions[p.current].object.summary, `data-id="${p.id}"`))
-      .join('');
-    $saved.addEventListener('click', (e) => {
-      const c = e.target.closest('.card');
-      if (c) go(`#/done/${c.dataset.id}`);
-    });
-  }
-
-  const $ex = $view.querySelector('#examples');
-  $ex.innerHTML = EXAMPLES.map((e, i) => card(thumbs.examples[i], e.object.name, e.form.what, `data-i="${i}"`)).join('');
-  $ex.addEventListener('click', (e) => {
-    const c = e.target.closest('.card');
-    if (!c) return;
-    const ex = EXAMPLES[Number(c.dataset.i)];
-    const { reply, ...object } = ex.object;
-    const project = {
-      id: store.uid(),
-      name: object.name,
-      createdAt: Date.now(),
-      form: { ...ex.form, image: null },
-      versions: [{ prompt: `Example: ${ex.form.what}`, reply: 'Example loaded. Ask for changes, or press Ready to build.', object, at: Date.now() }],
-      current: 0,
-      steps: null,
-      stepsFor: null,
-      decisions: {},
-      scale: 1,
-      photo: null,
-      saved: false,
-    };
-    store.upsertProject(project);
-    go(`#/project/${project.id}`);
-  });
-}
-
-/* ---------- about + settings ---------- */
+/* ---------- modals ---------- */
 
 function closeModal() {
-  const root = document.getElementById('modal-root');
-  root.innerHTML = '';
+  document.getElementById('modal-root').innerHTML = '';
   document.removeEventListener('keydown', onModalKey);
 }
-
 function onModalKey(e) {
   if (e.key === 'Escape') closeModal();
 }
-
-function openAbout() {
-  const s = store.loadSettings();
-  const ai_on = !!aiSettings();
-  const provider = s.provider || 'gemini';
+function modal(inner) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = `
-  <div class="modal-backdrop" id="backdrop">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="About">
-      <button class="modal-close" id="close" type="button" aria-label="Close">×</button>
-      <h2>About ${APP_NAME}</h2>
-      <p>${APP_NAME} helps anyone design and build simple objects with materials they already have at home, using only basic tools.</p>
-      <p>Describe what you need, list your materials and the look you like. ${APP_NAME} shapes the object with you in 3D, then turns it into step-by-step instructions. Some steps pause so you can make the choices that depend on you.</p>
-      <p class="muted">A product design and vibe coding project.</p>
-
-      <details class="settings" ${ai_on ? '' : 'open'}>
-        <summary>AI settings</summary>
-        <p class="muted">Without a key, ${APP_NAME} runs in demo mode with a few fixed templates.
-        Add an AI key so it understands any object and material. Google Gemini has a free tier.
-        The key is saved only in this browser. Never put it in your code on GitHub.</p>
-        <label>AI provider
-          <select id="provider">
-            ${Object.entries(ai.PROVIDERS).map(([k, v]) => `<option value="${k}" ${k === provider ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}
-          </select>
-        </label>
-        <p class="muted" id="hint"></p>
-        <label>API key<input type="password" id="key" placeholder="Paste your key" autocomplete="off"></label>
-        <label>Model<input id="model"></label>
-        <div class="row">
-          <button class="btn primary small" id="save" type="button">Save</button>
-          <button class="btn ghost small" id="clear" type="button">Remove key</button>
-          <span class="muted" id="saved-msg"></span>
-        </div>
-      </details>
-    </div>
-  </div>`;
-
-  const $p = root.querySelector('#provider');
-  const $key = root.querySelector('#key');
-  const $model = root.querySelector('#model');
-  const fill = () => {
-    const k = $p.value;
-    root.querySelector('#hint').textContent = ai.PROVIDERS[k].hint;
-    $key.value = s.keys?.[k] || '';
-    $model.value = s.models?.[k] || ai.PROVIDERS[k].model;
-    $model.placeholder = k === 'openrouter' ? 'e.g. a model name ending in :free' : '';
-  };
-  $p.addEventListener('change', fill);
-  fill();
-
-  root.querySelector('#close').addEventListener('click', closeModal);
+  root.innerHTML = `<div class="modal-backdrop" id="backdrop"><div class="modal" role="dialog" aria-modal="true"><button class="modal-close" id="mclose" type="button" aria-label="Close">×</button>${inner}</div></div>`;
+  root.querySelector('#mclose').addEventListener('click', closeModal);
   root.querySelector('#backdrop').addEventListener('click', (e) => {
     if (e.target.id === 'backdrop') closeModal();
   });
-  root.querySelector('#save').addEventListener('click', () => {
-    const k = $p.value;
-    s.provider = k;
-    s.keys = { ...(s.keys || {}), [k]: $key.value.trim() };
-    s.models = { ...(s.models || {}), [k]: $model.value.trim() };
-    delete s.apiKey;
-    delete s.model;
-    store.saveSettings(s);
-    root.querySelector('#saved-msg').textContent = 'Saved. Reload the page to apply.';
-  });
-  root.querySelector('#clear').addEventListener('click', () => {
-    const k = $p.value;
-    if (s.keys) delete s.keys[k];
-    store.saveSettings(s);
-    $key.value = '';
-    root.querySelector('#saved-msg').textContent = 'Key removed.';
-  });
   document.addEventListener('keydown', onModalKey);
+  return root;
 }
-
+function confirmModal(title, text, okLabel, onOk) {
+  const root = modal(`<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="modal-actions"><button class="btn ghost" id="mcancel" type="button">Not yet</button><button class="btn primary" id="mok" type="button">${esc(okLabel)}</button></div>`);
+  root.querySelector('#mcancel').addEventListener('click', closeModal);
+  root.querySelector('#mok').addEventListener('click', () => {
+    closeModal();
+    onOk();
+  });
+}
+function openAbout() {
+  modal(`
+    <h2>About ${APP_NAME}</h2>
+    <p>Machines make forms in seconds. Clay takes days.</p>
+    <p>${APP_NAME} shows dozens of ceramic pieces, generated by rules, all at once. Every one of them can be cut from flat slabs of clay. Choose one, adjust it a little, and download its pattern: real-size paper templates, already enlarged for the shrinkage of the clay.</p>
+    <p>From that moment the website slows down to the speed of the material. Building, leather-hard, bone dry, firing: each wait is a real countdown that cannot be skipped. One piece at a time. It only exists when you show the real one.</p>
+    <p class="muted">A product design and vibe coding project.</p>`);
+}
 document.getElementById('about-btn').addEventListener('click', openAbout);
+
+/* ---------- hidden reset: click the logo 5 times quickly ---------- */
+
+let logoClicks = [];
+document.getElementById('brand').addEventListener('click', () => {
+  const now = Date.now();
+  logoClicks = [...logoClicks.filter((t) => now - t < 2500), now];
+  if (logoClicks.length >= 5) {
+    logoClicks = [];
+    const p = activePiece();
+    confirmModal('Reset', p ? `Forget ${formName(p.form)} and unlock the site?` : 'Nothing is being made right now.', p ? 'Reset' : 'OK', () => {
+      if (p) {
+        p.archived = true;
+        store.upsertProject(p);
+      }
+      go('#/');
+    });
+  }
+});
 
 /* ---------- start ---------- */
 
+if (FAST) document.body.classList.add('fast');
 window.addEventListener('hashchange', route);
+// Opening or refreshing the site always starts at the beginning.
+if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname + location.search);
 route();
