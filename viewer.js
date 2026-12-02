@@ -9,6 +9,10 @@ const DEG = Math.PI / 180;
 function geometryFor(p) {
   const s = p.size || {};
   switch (p.shape) {
+    case 'rod': {
+      const len = Math.hypot(p.to[0] - p.from[0], p.to[1] - p.from[1], p.to[2] - p.from[2]) || 0.01;
+      return new THREE.CylinderGeometry(s.r, s.r, len, 12);
+    }
     case 'cylinder':
       return new THREE.CylinderGeometry(s.r, s.r, s.h, 48);
     case 'tube':
@@ -91,12 +95,17 @@ export class Viewer {
       });
       const mesh = new THREE.Mesh(geo, mat);
       const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geo, 25),
+        p.shape === 'rod' ? new THREE.BufferGeometry() : new THREE.EdgesGeometry(geo, 25),
         new THREE.LineBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.35 })
       );
       mesh.add(edges);
       mesh.position.set(...p.position);
-      mesh.rotation.set(p.rotation[0] * DEG, p.rotation[1] * DEG, p.rotation[2] * DEG);
+      if (p.shape === 'rod') {
+        const dir = new THREE.Vector3(p.to[0] - p.from[0], p.to[1] - p.from[1], p.to[2] - p.from[2]).normalize();
+        if (dir.lengthSq() > 0) mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      } else {
+        mesh.rotation.set(p.rotation[0] * DEG, p.rotation[1] * DEG, p.rotation[2] * DEG);
+      }
       mesh.userData = { id: p.id, base: mesh.position.clone(), opacity: mat.opacity, transparent: mat.transparent, edges };
       this.group.add(mesh);
       this.meshes.set(p.id, mesh);
