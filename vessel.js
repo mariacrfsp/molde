@@ -423,4 +423,284 @@ function radiusAt(p, y) {
     const [ra, ya] = p[i];
     const [rb, yb] = p[i + 1];
     if (ya === yb) continue;
-    if ((y - ya) * (y - yb)
+    if ((y - ya) * (y - yb) <= 0) r = Math.max(r, lerp(ra, rb, (y - ya) / (yb - ya)));
+  }
+  return r || p[0][0];
+}
+
+/* ---------- measures shown in the table ---------- */
+
+export function measures(form) {
+  if (KINDS[form.type].family === 'flat') {
+    const s = flatShape(form);
+    return {
+      height: s.H,
+      width: Math.max(...s.pts.map((p) => p[0])) * 2,
+      depth: s.D,
+      open: s.top * 2,
+      hole: s.hole ? s.hole.r * 2 : null,
+    };
+  }
+  if (form.type === 'ripple') {
+    const rp = rippleShape(form);
+    return { height: rp.h + rp.amp, width: rp.r * 2, open: rp.amp, hole: null };
+  }
+  const p = roundProfile(form);
+  return { height: p[p.length - 1][1], width: Math.max(...p.map((q) => q[0])) * 2, open: p[p.length - 1][0] * 2, hole: null };
+}
+
+/* ---------- difficulty (1–5 dots) ---------- */
+
+export function difficulty(form) {
+  let d;
+  if (form.type in { wave: 1, moon: 1, amphora: 1, ripple: 1 }) {
+    d = { wave: 3, moon: 2, amphora: 4, ripple: 2 }[form.type];
+  } else if (form.type === 'flat') {
+    d = 2;
+    if (form.hole) d += 1;
+    if (form.arch) d += 1;
+    if (form.segs.length >= 4 || form.H > 19) d += 1;
+    if (form.segs.some((s) => s.kind === 'bulb')) d += 0.5;
+  } else {
+    d = { mug: 2, cup: 1, bowl: 1, tumbler: 2, bottle: 3, stack: 3 }[form.type];
+    if (form.type === 'bowl' && form.prof.length > 2) d += 1;
+    if (form.type === 'stack' && form.prof.length > 6) d += 1;
+  }
+  return Math.max(1, Math.min(5, Math.round(d)));
+}
+
+/* ---------- patterns (real size, in mm, already enlarged for shrinkage) ---------- */
+
+export function scaleFor(clay) {
+  return 1 + CLAYS[clay].shrink;
+}
+
+const MAX_W = 165; // fits an A4 page with margins
+const MAX_STRIP = 160;
+
+// A pattern part is a box (w × h, in mm) with shapes inside, drawn later into the PDF.
+// Cut lines are red; the caption sits at the top of the box.
+function part(w, h, caption, shapes) {
+  return { w, h, caption, shapes };
+}
+
+function rectStrips(len, wid, label, note, maxLen = MAX_STRIP) {
+  const n = Math.max(1, Math.ceil(len / maxLen));
+  const out = [];
+  for (let j = 0; j < n; j++) {
+    const l = len / n + (n > 1 ? 10 : 0); // 10 mm overlap to join the parts
+    out.push(
+      part(l + 20, wid + 30, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''}${note ? ' · ' + note : ''}`, [
+        { t: 'rect', x: 10, y: 14, w: l, h: wid },
+        { t: 'dim', x1: 10, y1: wid + 20, x2: 10 + l, y2: wid + 20, text: `${(l / 10).toFixed(1)} cm` },
+      ])
+    );
+  }
+  return out;
+}
+
+function polyLen(pts) {
+  let L = 0;
+  for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return L;
+}
+
+function polyArea(poly) {
+  let a = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(a) / 2;
+}
+
+// full outline (closed), counter-clockwise, from the right half
+export function fullOutline(half) {
+  const left = half.map(([x, y]) => [-x, y]).reverse();
+  const pts = [...half, ...left];
+  return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-4);
+}
+
+const cm = (mm) => `${(mm / 10).toFixed(1)} cm`;
+
+// dimension lines (grey) drawn next to the cut lines
+const dimH = (x1, x2, y, text) => ({ t: 'dim', x1, y1: y, x2, y2: y, text });
+const dimV = (x, y1, y2, text) => ({ t: 'dim', x1: x, y1, x2: x, y2, text });
+
+// Returns { parts, area (cm², finished size), info } — parts are real size in mm, already enlarged.
+// The slab thickness is taken into account, so the built piece has the measures shown on the site.
+export function pattern(form, clay, title = '') {
+  const s = scaleFor(clay);
+  const k = s * 10; // cm finished -> mm built
+  const t = SLAB; // cm
+  const parts = [];
+  let area = 0;
+  const info = {};
+
+  if (KINDS[form.type].family === 'flat') {
+    const fs = flatShape(form);
+    const outline = fullOutline(fs.pts);
+    const xs = outline.map((p) => p[0]);
+    const minX = Math.min(...xs);
+    const W = (Math.max(...xs) - minX) * k;
+    const Hm = fs.H * k;
+    const cx = -minX * k + 10;
+    const shapes = [{ t: 'path', pts: outline.map(([x, y]) => [(x - minX) * k + 10, 18 + Hm - y * k]) }];
+    for (const h of fs.holes) {
+      shapes.push({ t: 'circle', cx: cx + h.x * k, cy: 18 + Hm - h.y * k, r: h.r * k });
+      shapes.push({ t: 'label', x: cx + h.x * k, y: 18 + Hm - h.y * k + 1, text: `Ø ${cm(h.r * 2 * k)}`, size: 6, align: 'center' });
+    }
+    const mx = fs.top * k;
+    shapes.push({ t: 'dash', x1: cx - mx, y1: 16, x2: cx + mx, y2: 16 });
+    shapes.push({ t: 'label', x: cx, y: 15, text: 'opening (do not cut)', size: 6, align: 'center' });
+    shapes.push(dimV(W + 16, 18, 18 + Hm, cm(Hm)));
+    shapes.push(dimH(10, 10 + W, 18 + Hm + 6, cm(W)));
+    parts.push(part(W + 30, Hm + 30, `${title} · A · front and back · cut 2`, shapes));
+
+    // The strip stands between the two panels, so it is narrower than the depth by two slabs.
+    const stripW = (fs.D - 2 * t) * k;
+    const stripLen = 2 * polyLen(fs.pts) * k;
+    const strips = rectStrips(stripLen, stripW, `${title} · B · side strip`, `${cm(stripW)} wide, ${cm(stripLen)} long in total`);
+    parts.push(...strips);
+    info.strip = { len: stripLen, wid: stripW, n: strips.length };
+    fs.holes.forEach((h, i) => {
+      const c = 2 * Math.PI * (h.r + t / 2) * k;
+      const many = fs.holes.length > 1 ? ` ${i + 1}` : '';
+      parts.push(...rectStrips(c, stripW, `${title} · C${many} · hole strip`, `${cm(c)} long, lines the hole`));
+      info.holeStrip = c;
+    });
+    const holeArea = fs.holes.reduce((sum, h) => sum + Math.PI * h.r ** 2, 0);
+    const holeLen = fs.holes.reduce((sum, h) => sum + 2 * Math.PI * h.r, 0);
+    const panel = polyArea(outline) - holeArea;
+    area = 2 * panel + (2 * polyLen(fs.pts) + holeLen) * (fs.D - 2 * t);
+    info.holes = fs.holes.length;
+    info.check = { height: fs.H * k, width: W, depth: stripW + 2 * t * k };
+    return { parts, area, info };
+  }
+
+  if (form.type === 'ripple') {
+    const rp = rippleShape(form);
+    const rbm = rp.r * k;
+    parts.push(part(rbm * 2 + 20, rbm * 2 + 30, `${title} · base`, [{ t: 'circle', cx: rbm + 10, cy: rbm + 14, r: rbm }, { t: 'cross', cx: rbm + 10, cy: rbm + 14 }, dimH(10, 10 + 2 * rbm, 2 * rbm + 20, `Ø ${cm(2 * rbm)}`)]));
+    // the wall stands on the base: one slab lower. Its length goes round the middle of the slab.
+    const C = 2 * Math.PI * (rp.r - t / 2) * k;
+    const n = Math.max(1, Math.ceil(C / MAX_STRIP));
+    const maxH = (rp.h + rp.amp - t) * k;
+    for (let j = 0; j < n; j++) {
+      const L = C / n;
+      const x0 = j * L;
+      const pts = [[10, 14 + maxH]];
+      for (let q = 0; q <= 60; q++) {
+        const x = x0 + (L * q) / 60;
+        const yTop = (rippleTop(rp, (2 * Math.PI * x) / C) - t) * k;
+        pts.push([10 + (L * q) / 60, 14 + maxH - yTop]);
+      }
+      pts.push([10 + L, 14 + maxH]);
+      const shapes = [{ t: 'path', pts }, dimH(10, 10 + L, maxH + 20, cm(L)), dimV(L + 16, 14, 14 + maxH, `${cm(maxH)} max`)];
+      parts.push(part(L + 30, maxH + 30, `${title} · wall${n > 1 ? ` · part ${j + 1} of ${n} (join end to end)` : ''} · wavy edge = top`, shapes));
+    }
+    area = Math.PI * rp.r ** 2 + 2 * Math.PI * rp.r * (rp.h + rp.amp / 2);
+    info.pieces = [{ kind: 'ripple', parts: n }];
+    info.check = { height: maxH + t * k, width: rp.r * 2 * k };
+    return { parts, area, info };
+  }
+
+  const p = roundProfile(form);
+  const rb = p[0][0] * k;
+  parts.push(part(rb * 2 + 20, rb * 2 + 30, `${title} · base`, [{ t: 'circle', cx: rb + 10, cy: rb + 14, r: rb }, { t: 'cross', cx: rb + 10, cy: rb + 14 }, dimH(10, 10 + 2 * rb, 2 * rb + 20, `Ø ${cm(2 * rb)}`)]));
+  area += Math.PI * p[0][0] ** 2;
+
+  let wall = 0;
+  let ring = 0;
+  let below = 'base'; // what the next wall stands on
+  let built = t * k; // running built height, mm (the base is one slab thick)
+  info.pieces = [];
+  for (let i = 0; i < p.length - 1; i++) {
+    let [ra, ya] = p[i];
+    const [rbb, yb] = p[i + 1];
+    if (Math.abs(yb - ya) < 1e-6) {
+      // a flat ring: outer edge flush with the wider wall, hole as wide as the inside of the narrower one
+      ring += 1;
+      const R = Math.max(ra, rbb) * k;
+      const r = Math.max(2, (Math.min(ra, rbb) - t) * k);
+      parts.push(part(2 * R + 20, 2 * R + 30, `${title} · ring ${ring}`, [{ t: 'circle', cx: R + 10, cy: R + 14, r: R }, { t: 'circle', cx: R + 10, cy: R + 14, r }, dimH(10, 10 + 2 * R, 2 * R + 20, `Ø ${cm(2 * R)} · hole Ø ${cm(2 * r)}`)]));
+      area += Math.PI * Math.abs(ra * ra - rbb * rbb);
+      info.pieces.push({ kind: 'ring', n: ring, inward: rbb < ra });
+      below = 'ring';
+      built += t * k;
+      continue;
+    }
+    // a wall standing on the base or on a ring starts one slab higher
+    if (below === 'base' || below === 'ring') {
+      const ya2 = ya + t;
+      ra = ra + ((rbb - ra) * (ya2 - ya)) / (yb - ya);
+      ya = ya2;
+    }
+    below = 'wall';
+    wall += 1;
+    const label = `${title} · wall ${wall}`;
+    // the slab bends round its middle: use the radius at half thickness
+    const ma = (ra - t / 2) * k;
+    const mb = (rbb - t / 2) * k;
+    const h = (yb - ya) * k;
+    built += h;
+    const slant = Math.hypot(h, mb - ma);
+    area += Math.PI * (ra + rbb) * Math.hypot(yb - ya, rbb - ra);
+    if (Math.abs(mb - ma) < 0.8) {
+      const C = 2 * Math.PI * ((ma + mb) / 2);
+      const strips = rectStrips(C, slant, label, `${cm(C)} round, ${cm(slant)} high`);
+      parts.push(...strips);
+      info.pieces.push({ kind: 'tube', n: wall, parts: strips.length, height: slant });
+      continue;
+    }
+    const a = Math.min(ma, mb);
+    const b = Math.max(ma, mb);
+    const La = (a * slant) / (b - a);
+    const Lb = La + slant;
+    const theta = (2 * Math.PI * b) / Lb;
+    let n = Math.max(1, Math.ceil(theta / 1.2));
+    while (2 * Lb * Math.sin(Math.min(Math.PI, theta / n) / 2) > MAX_W || Lb - La * Math.cos(theta / n / 2) > 250) n++;
+    const phi = theta / n;
+    const widerTop = mb > ma;
+    info.pieces.push({ kind: 'cone', n: wall, parts: n, height: slant, widerTop });
+    for (let j = 0; j < n; j++) {
+      const arc = (Rr) => {
+        const out = [];
+        for (let q = 0; q <= 32; q++) {
+          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 32;
+          out.push([Rr * Math.cos(ang), Rr * Math.sin(ang)]);
+        }
+        return out;
+      };
+      let all = [...arc(Lb), ...arc(La).reverse()];
+      if (!widerTop) all = all.map(([x, y]) => [x, -y]);
+      const minX = Math.min(...all.map((q) => q[0]));
+      const minY = Math.min(...all.map((q) => q[1]));
+      const w = Math.max(...all.map((q) => q[0])) - minX;
+      const hh = Math.max(...all.map((q) => q[1])) - minY;
+      const pts = all.map(([x, y]) => [x - minX + 10, y - minY + 14]);
+      parts.push(part(w + 20, hh + 30, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'} · ${cm(slant)} high`, [{ t: 'path', pts }]));
+    }
+  }
+
+  const hs = handleSpec(form);
+  if (hs) {
+    const len = (Math.PI * hs.out * 0.9 + (hs.yTop - hs.yBot)) * k;
+    parts.push(part(len + 20, hs.width * k + 30, `${title} · handle strip · ${cm(len)} × ${cm(hs.width * k)}`, [{ t: 'rect', x: 10, y: 14, w: len, h: hs.width * k, rx: 3 }]));
+    area += (len / k) * hs.width;
+  }
+  info.check = { height: built, width: Math.max(...p.map((q) => q[0])) * 2 * k };
+  return { parts, area, info };
+}
+
+// Grams of clay: area × slab thickness × density, plus 20% for offcuts.
+export function clayGrams(form, clay) {
+  const s = scaleFor(clay);
+  const { area } = pattern(form, clay);
+  return Math.round((area * s * s * SLAB * 1.8 * 1.2) / 10) * 10;
+}
+
+export function builtHeight(form, clay) {
+  return r1(measures(form).height * scaleFor(clay));
+}
