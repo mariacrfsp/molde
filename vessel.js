@@ -3,7 +3,7 @@
 //
 // Two families:
 //  - "flat": a flat vase. Front and back are the same cut-out silhouette, joined by a side strip.
-//  - "round": cylinders, cones and rings (mug, cup, bowl, tumbler, bottle).
+//  - "round": cylinders, cones and rings (mug, cup, bowl, tumbler, bottle, jar).
 //    Each wall unrolls into a rectangle or a ring sector.
 
 export const KINDS = {
@@ -11,17 +11,22 @@ export const KINDS = {
   wave: { label: 'Wave vase', family: 'flat' },
   moon: { label: 'Moon vase', family: 'flat' },
   amphora: { label: 'Amphora', family: 'flat' },
+  soft: { label: 'Pebble vase', family: 'flat' },
   ripple: { label: 'Ripple vase', family: 'ripple' },
   mug: { label: 'Mug', family: 'round', handle: true },
   cup: { label: 'Cup', family: 'round' },
   bowl: { label: 'Bowl', family: 'round' },
   tumbler: { label: 'Tumbler', family: 'round' },
   bottle: { label: 'Bottle', family: 'round' },
+  jar: { label: 'Jar', family: 'round' },
   stack: { label: 'Stacked vase', family: 'round' },
 };
 
 // How often each kind appears on the home page.
-const KIND_WEIGHTS = { flat: 9, wave: 1, moon: 1, amphora: 1, ripple: 1, mug: 2, cup: 2, bowl: 2, tumbler: 1, bottle: 2 };
+const KIND_WEIGHTS = { flat: 7, soft: 6, jar: 3, wave: 1, moon: 1, amphora: 1, ripple: 1, mug: 2, cup: 1, bowl: 2, tumbler: 1, bottle: 2 };
+// These look almost the same every time, so each one appears only once.
+const ONCE = new Set(['wave', 'moon', 'amphora', 'ripple']);
+const used = new Set();
 
 // Clay shrinks as it dries and fires: the patterns are made bigger to compensate.
 export const CLAYS = {
@@ -63,7 +68,7 @@ let bag = [];
 let lastKind = null;
 export function randomKind() {
   if (!bag.length) {
-    for (const [k, w] of Object.entries(KIND_WEIGHTS)) for (let i = 0; i < w; i++) bag.push(k);
+    for (const [k, w] of Object.entries(KIND_WEIGHTS)) if (!used.has(k)) for (let i = 0; i < w; i++) bag.push(k);
     for (let i = bag.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [bag[i], bag[j]] = [bag[j], bag[i]];
@@ -72,6 +77,10 @@ export function randomKind() {
   let i = bag.findIndex((k) => k !== lastKind);
   if (i < 0) i = 0;
   lastKind = bag.splice(i, 1)[0];
+  if (ONCE.has(lastKind)) {
+    used.add(lastKind);
+    bag = bag.filter((k) => k !== lastKind);
+  }
   return lastKind;
 }
 
@@ -184,6 +193,54 @@ const DESIGNS = {
     return { half, H, neckY: yNeck, D: lerp(5, 6, rnd()), segs: null, holes, hole: holes[0] };
   },
 
+  // a pebble vase: a soft, rounded body that is different every time
+  soft(rnd) {
+    const H = lerp(14, 22, rnd());
+    const neckH = H * lerp(0.12, 0.2, rnd());
+    const Hb = H - neckH;
+    const neck = lerp(1.2, 2.2, rnd());
+    // a few widths up the body, joined by smooth curves
+    const n = 3 + Math.floor(rnd() * 3);
+    const ws = Array.from({ length: n }, (_, i) => (i === n - 1 ? neck + lerp(0.8, 2.2, rnd()) : lerp(2.6, 6.2, rnd())));
+    const wAt = (y) => {
+      const u = (y / Hb) * (n - 1);
+      const i = Math.min(n - 2, Math.floor(u));
+      const t = u - i;
+      return lerp(ws[i], ws[i + 1], (1 - Math.cos(Math.PI * t)) / 2);
+    };
+    const foot = lerp(0.8, 2.2, rnd()); // how round the bottom corners are
+    const half = [[0, 0]];
+    for (let i = 0; i <= 70; i++) {
+      const y = (Hb * i) / 70;
+      const round = Math.sqrt(1 - Math.pow(1 - Math.min(1, y / foot), 2));
+      half.push([Math.max(0.6, wAt(y) * (0.55 + 0.45 * round)), y]);
+    }
+    // the shoulder curves into the neck
+    const wTop = wAt(Hb);
+    for (let i = 1; i <= 10; i++) {
+      const t = i / 10;
+      half.push([lerp(wTop, neck, Math.sin((Math.PI / 2) * t)), Hb + t * Math.min(1.4, neckH * 0.6)]);
+    }
+    const lipOut = rnd() < 0.35 ? lerp(0.3, 0.6, rnd()) : 0;
+    half.push([neck + lipOut, H]);
+    const out = { half, H, neckY: Hb, D: lerp(4.5, 6.5, rnd()), segs: null };
+    // sometimes a round hole through the widest part
+    if (rnd() < 0.35) {
+      let best = null;
+      for (let i = 1; i < 20; i++) {
+        const y = Hb * (0.2 + 0.6 * (i / 20));
+        const w = wAt(y);
+        if (!best || w > best.w) best = { y, w };
+      }
+      let r = Math.min(lerp(1.2, 2.2, rnd()), best.w - 1.6);
+      let m = Infinity;
+      for (let i = 0; i <= 20; i++) m = Math.min(m, wAt(Math.max(0, Math.min(Hb, best.y - r - 0.5 + ((2 * r + 1) * i) / 20))));
+      r = Math.min(r, m - 1.2, best.y - foot - 0.8);
+      if (r >= 1) out.hole = { y: best.y, r };
+    }
+    return out;
+  },
+
   // a rolled slab with a wavy top edge
   ripple(rnd) {
     return {
@@ -211,7 +268,7 @@ function makeFlat(rnd) {
   let w = lerp(3, 5.8, rnd());
   for (let i = 0; i < n - 1; i++) {
     const h = ((H - neckH) * weights[i]) / wsum;
-    const kind = ['block', 'taper', 'bulb', 'bulb', 'bulb'][Math.floor(rnd() * 5)];
+    const kind = ['block', 'taper', 'bulb'][Math.floor(rnd() * 3)];
     let ws = w;
     let we = ws;
     let amp = 0;
@@ -292,36 +349,8 @@ function flatPointsRaw(f) {
     pts.push([x + f.lip.out, y]);
     pts.push([x + f.lip.out, y + f.lip.h]);
   }
-  // remove repeated points, then round the corners
-  const clean = pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-4);
-  return roundCorners(clean, 1.8);
-}
-
-// Softens every corner of an outline with a small curve (the first and last points stay).
-function roundCorners(pts, size) {
-  const out = [pts[0]];
-  for (let i = 1; i < pts.length - 1; i++) {
-    const [px, py] = pts[i - 1];
-    const [cx, cy] = pts[i];
-    const [nx, ny] = pts[i + 1];
-    const l1 = Math.hypot(cx - px, cy - py);
-    const l2 = Math.hypot(nx - cx, ny - cy);
-    const turn = Math.abs((cx - px) * (ny - cy) - (cy - py) * (nx - cx)) / (l1 * l2 || 1);
-    if (turn < 0.15) {
-      out.push(pts[i]); // almost straight: keep it
-      continue;
-    }
-    const d = Math.min(size, l1 * 0.45, l2 * 0.45);
-    const a = [cx + ((px - cx) * d) / l1, cy + ((py - cy) * d) / l1];
-    const b = [cx + ((nx - cx) * d) / l2, cy + ((ny - cy) * d) / l2];
-    for (let k = 0; k <= 6; k++) {
-      const t = k / 6;
-      const u = 1 - t;
-      out.push([u * u * a[0] + 2 * u * t * cx + t * t * b[0], u * u * a[1] + 2 * u * t * cy + t * t * b[1]]);
-    }
-  }
-  out.push(pts[pts.length - 1]);
-  return out;
+  // remove repeated points
+  return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-4);
 }
 
 function widthAt(pts, y) {
@@ -393,6 +422,23 @@ function makeRound(type, rnd) {
       const H = h2 + R(2.5, 5);
       const body = rnd() < 0.5 ? r0 : r0 * R(1.05, 1.2);
       return { prof: [[r0, 0], [body, h1], [rn, h2], [rn * R(1, 1.25), H]] };
+    }
+    case 'jar': {
+      // a round belly made of five rings of cone
+      const H = R(12, 18);
+      const r0 = R(2.8, 4);
+      const rm = R(4.6, 6.2);
+      const rn = R(1.8, 3);
+      const yb = R(0.4, 0.55);
+      const prof = [
+        [r0, 0],
+        [lerp(r0, rm, 0.8), H * yb * 0.45],
+        [rm, H * yb],
+        [lerp(rm, rn, 0.35), H * (yb + (0.85 - yb) * 0.5)],
+        [rn, H * 0.85],
+        [rn * R(1, 1.2), H],
+      ];
+      return { prof };
     }
     case 'stack':
     default: {
@@ -479,8 +525,8 @@ export function measures(form) {
 
 export function difficulty(form) {
   let d;
-  if (form.type in { wave: 1, moon: 1, amphora: 1, ripple: 1 }) {
-    d = { wave: 3, moon: 2, amphora: 4, ripple: 2 }[form.type];
+  if (form.type in { wave: 1, moon: 1, amphora: 1, ripple: 1, soft: 1 }) {
+    d = { wave: 3, moon: 2, amphora: 4, ripple: 2, soft: 3 }[form.type] + (form.type === 'soft' && form.hole ? 1 : 0);
   } else if (form.type === 'flat') {
     d = 2;
     if (form.hole) d += 1;
@@ -488,7 +534,7 @@ export function difficulty(form) {
     if (form.segs.length >= 4 || form.H > 19) d += 1;
     if (form.segs.some((s) => s.kind === 'bulb')) d += 0.5;
   } else {
-    d = { mug: 2, cup: 1, bowl: 1, tumbler: 2, bottle: 3, stack: 3 }[form.type];
+    d = { mug: 2, cup: 1, bowl: 1, tumbler: 2, bottle: 3, stack: 3, jar: 3 }[form.type];
     if (form.type === 'bowl' && form.prof.length > 2) d += 1;
     if (form.type === 'stack' && form.prof.length > 6) d += 1;
   }
