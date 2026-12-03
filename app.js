@@ -324,6 +324,7 @@ function viewPiece(k) {
   let clay = 'kiln';
   const STEP = 0.05;
   const LIM = ADJ_LIMITS;
+  const lim = (key) => (key === 'd' ? [0.6, 1.2] : LIM); // flat vases can be made much thinner
   const flat = KINDS[form.type].family === 'flat';
   const ripple = form.type === 'ripple';
   const hasHole = Boolean(form.hole || form.holes?.length);
@@ -342,7 +343,7 @@ function viewPiece(k) {
         <tr><th>Width</th><td id="v-w"></td><td>${stepper('w')}</td></tr>
         <tr><th>${ripple ? 'Waves' : 'Opening'}</th><td id="v-open"></td><td>${stepper('open')}</td></tr>
         ${hasHole ? `<tr><th>Hole</th><td id="v-hole"></td><td>${stepper('hole')}</td></tr>` : ''}
-        ${flat ? `<tr><th>Depth</th><td colspan="2">${r1(form.D)} cm</td></tr>` : ''}
+        ${flat ? `<tr><th>Depth</th><td id="v-d"></td><td>${stepper('d')}</td></tr>` : ''}
         <tr><th>Clay</th><td colspan="2">
           <div class="seg" id="clay">
             <button type="button" data-v="kiln" class="on">Kiln</button>
@@ -372,6 +373,7 @@ function viewPiece(k) {
     $view.querySelector('#v-w').textContent = `${flat ? '' : 'Ø '}${r1(m.width)} cm`;
     $view.querySelector('#v-open').textContent = ripple ? `${r1(m.open)} cm high` : `${flat ? '' : 'Ø '}${r1(m.open)} cm`;
     if (m.hole) $view.querySelector('#v-hole').textContent = `Ø ${r1(m.hole)} cm`;
+    if (flat) $view.querySelector('#v-d').textContent = `${r1(m.depth)} cm`;
     const lv = difficulty(form);
     $view.querySelector('#diff').innerHTML = `${dots(lv)} <span class="muted">${LEVELS[lv]}</span>`;
     const g = clayGrams(form, clay);
@@ -379,7 +381,8 @@ function viewPiece(k) {
     $view.querySelector('#need').textContent = `about ${g >= 1000 ? (g / 1000).toFixed(1) + ' kg' : g + ' g'} of clay · ${n} paper pattern${n === 1 ? '' : 's'}`;
     $view.querySelectorAll('.stepper button').forEach((b) => {
       const v = form.adj[b.dataset.k] ?? 1;
-      b.disabled = b.dataset.d === '1' ? v >= LIM[1] - 1e-6 : v <= LIM[0] + 1e-6;
+      const L = lim(b.dataset.k);
+      b.disabled = b.dataset.d === '1' ? v >= L[1] - 1e-6 : v <= L[0] + 1e-6;
     });
   }
   refresh(true);
@@ -388,7 +391,8 @@ function viewPiece(k) {
     const b = e.target.closest('.stepper button');
     if (b) {
       const k2 = b.dataset.k;
-      form.adj[k2] = Math.min(LIM[1], Math.max(LIM[0], Math.round(((form.adj[k2] ?? 1) + STEP * Number(b.dataset.d)) * 100) / 100));
+      const L = lim(k2);
+      form.adj[k2] = Math.min(L[1], Math.max(L[0], Math.round(((form.adj[k2] ?? 1) + STEP * Number(b.dataset.d)) * 100) / 100));
       refresh(false);
     }
     const c = e.target.closest('#clay button');
