@@ -21,7 +21,7 @@ export const KINDS = {
 };
 
 // How often each kind appears on the home page.
-const KIND_WEIGHTS = { flat: 6, wave: 2, moon: 1, amphora: 1, ripple: 2, mug: 2, cup: 2, bowl: 2, tumbler: 1, bottle: 2, stack: 2 };
+const KIND_WEIGHTS = { flat: 5, wave: 2, moon: 2, amphora: 2, ripple: 2, mug: 2, cup: 2, bowl: 2, tumbler: 1, bottle: 2 };
 
 // Clay shrinks as it dries and fires: the patterns are made bigger to compensate.
 export const CLAYS = {
@@ -58,14 +58,21 @@ export function newSeed() {
   return Math.floor(Math.random() * 9000) + 1000;
 }
 
+// The kinds come out of a shuffled bag, so they are spread out and never twice in a row.
+let bag = [];
+let lastKind = null;
 export function randomKind() {
-  const entries = Object.entries(KIND_WEIGHTS);
-  let x = Math.random() * entries.reduce((s, [, w]) => s + w, 0);
-  for (const [k, w] of entries) {
-    x -= w;
-    if (x <= 0) return k;
+  if (!bag.length) {
+    for (const [k, w] of Object.entries(KIND_WEIGHTS)) for (let i = 0; i < w; i++) bag.push(k);
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
   }
-  return 'flat';
+  let i = bag.findIndex((k) => k !== lastKind);
+  if (i < 0) i = 0;
+  lastKind = bag.splice(i, 1)[0];
+  return lastKind;
 }
 
 export function formName(form) {
@@ -206,7 +213,6 @@ function makeFlat(rnd) {
     const h = ((H - neckH) * weights[i]) / wsum;
     const kind = ['block', 'taper', 'bulb'][Math.floor(rnd() * 3)];
     let ws = w;
-    if (kind === 'block' && i > 0 && rnd() < 0.7) ws = lerp(2.4, MAXW, rnd()); // a step
     let we = ws;
     let amp = 0;
     if (kind === 'taper') we = lerp(2, MAXW, rnd());
@@ -331,12 +337,6 @@ function makeRound(type, rnd) {
     case 'mug': {
       const r = R(3.8, 4.6);
       const h = R(8.5, 10.5);
-      if (rnd() < 0.4) {
-        // a stepped mug: a wider foot band, then the cup
-        const h1 = h * R(0.25, 0.4);
-        const r1 = r - R(0.5, 0.9);
-        return { prof: [[r, 0], [r, h1], [r1, h1], [r1, h]] };
-      }
       const top = rnd() < 0.4 ? r * R(0.9, 1.08) : r;
       return { prof: [[r, 0], [top, h]] };
     }
@@ -355,9 +355,7 @@ function makeRound(type, rnd) {
     case 'tumbler': {
       const h = R(9, 12);
       const r0 = R(3.2, 4.2);
-      const h1 = h * R(0.3, 0.55);
-      const r1 = rnd() < 0.5 ? r0 + R(0.6, 1.2) : r0 - R(0.6, 1);
-      return { prof: [[r0, 0], [r0, h1], [r1, h1], [r1 * R(0.95, 1.1), h]] };
+      return { prof: [[r0, 0], [r0 * R(1.08, 1.3), h]] };
     }
     case 'bottle': {
       const r0 = R(3.5, 5);
