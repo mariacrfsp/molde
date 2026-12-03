@@ -8,6 +8,10 @@
 
 export const KINDS = {
   flat: { label: 'Flat vase', family: 'flat' },
+  wave: { label: 'Wave vase', family: 'flat' },
+  moon: { label: 'Moon vase', family: 'flat' },
+  amphora: { label: 'Amphora', family: 'flat' },
+  ripple: { label: 'Ripple vase', family: 'ripple' },
   mug: { label: 'Mug', family: 'round', handle: true },
   cup: { label: 'Cup', family: 'round' },
   bowl: { label: 'Bowl', family: 'round' },
@@ -17,7 +21,7 @@ export const KINDS = {
 };
 
 // How often each kind appears on the home page.
-const KIND_WEIGHTS = { flat: 9, mug: 2, cup: 2, bowl: 2, tumbler: 2, bottle: 2, stack: 2 };
+const KIND_WEIGHTS = { flat: 6, wave: 2, moon: 1, amphora: 1, ripple: 2, mug: 2, cup: 2, bowl: 2, tumbler: 1, bottle: 2, stack: 2 };
 
 // Clay shrinks as it dries and fires: the patterns are made bigger to compensate.
 export const CLAYS = {
@@ -88,16 +92,107 @@ export function makeForm(type, seed) {
   const rnd = rng(seed);
   const form = { type, seed, adj: { h: 1, w: 1, open: 1, hole: 1 } };
   if (type === 'flat') Object.assign(form, makeFlat(rnd));
+  else if (DESIGNS[type]) Object.assign(form, DESIGNS[type](rnd));
   else Object.assign(form, makeRound(type, rnd));
   form.finish = makeFinish(rnd);
   return form;
 }
 
+/* ---------- designed pieces (from the reference board) ---------- */
+
+// Each returns the data of one piece; the seed only changes its proportions a little.
+// Flat designs give the right half of the outline, from the bottom centre up to the top of the neck.
+const DESIGNS = {
+  // a flat vase whose sides go in and out like waves
+  wave(rnd) {
+    const H = lerp(17, 21, rnd());
+    const neckH = lerp(2.5, 3.5, rnd());
+    const Hb = H - neckH;
+    const w0 = lerp(3.8, 4.6, rnd());
+    const amp = lerp(0.9, 1.4, rnd());
+    const cycles = rnd() < 0.5 ? 2.5 : 3.5;
+    const neck = lerp(1.3, 1.8, rnd());
+    const half = [[0, 0]];
+    const n = 90;
+    for (let i = 0; i <= n; i++) {
+      const y = (Hb * i) / n;
+      const fade = Math.min(1, (Hb - y) / 2.5); // calm down near the shoulder
+      half.push([w0 + amp * Math.sin(Math.PI * 2 * cycles * (y / Hb) + Math.PI / 2) * fade * Math.min(1, y / 1.2 + 0.3), y]);
+    }
+    const last = half[half.length - 1];
+    half.push([neck, last[1] + 0.8]);
+    half.push([neck, H]);
+    return { half, H, neckY: Hb, D: lerp(5.5, 7, rnd()), segs: null };
+  },
+
+  // a half-moon body with a short neck
+  moon(rnd) {
+    const R = lerp(6.8, 8.2, rnd());
+    const neck = lerp(1.4, 2, rnd());
+    const neckH = lerp(2.2, 3.2, rnd());
+    const half = [[0, 0], [R, 0]];
+    const top = Math.sqrt(R * R - neck * neck);
+    for (let i = 1; i <= 48; i++) {
+      const a = Math.acos(neck / R) * (i / 48);
+      half.push([R * Math.cos(a), R * Math.sin(a)]);
+    }
+    half.push([neck, top + neckH]);
+    return { half, H: top + neckH, neckY: top, D: lerp(5, 6.5, rnd()), segs: null };
+  },
+
+  // an amphora: a belly, a narrow neck, and two round handles with holes
+  amphora(rnd) {
+    const H = lerp(18, 21, rnd());
+    const foot = lerp(2, 2.6, rnd());
+    const belly = lerp(4.8, 5.6, rnd());
+    const neck = lerp(1.4, 1.8, rnd());
+    const lip = neck + lerp(0.4, 0.7, rnd());
+    const yBelly = H * 0.42;
+    const yNeck = H * 0.78;
+    const body = (y) => {
+      if (y <= yBelly) return lerp(foot, belly, Math.sin((Math.PI / 2) * (y / yBelly)));
+      if (y <= yNeck) return lerp(belly, neck, (1 - Math.cos(Math.PI * ((y - yBelly) / (yNeck - yBelly)))) / 2);
+      return neck;
+    };
+    const re = lerp(1.5, 1.9, rnd()); // handle radius
+    const cy = yNeck - re * 0.4;
+    const cx = body(cy) + re * 0.55;
+    const half = [[0, 0]];
+    const n = 120;
+    for (let i = 0; i <= n; i++) {
+      const y = (yNeck * i) / n + 0.0001;
+      let x = body(y);
+      const dy = y - cy;
+      if (Math.abs(dy) < re) x = Math.max(x, cx + Math.sqrt(re * re - dy * dy));
+      half.push([x, y]);
+    }
+    half.push([neck, H - 1]);
+    half.push([lip, H - 1]);
+    half.push([lip, H]);
+    const hr = re * 0.48;
+    const holes = [
+      { x: cx, y: cy, r: hr },
+      { x: -cx, y: cy, r: hr },
+    ];
+    return { half, H, neckY: yNeck, D: lerp(5, 6, rnd()), segs: null, holes, hole: holes[0] };
+  },
+
+  // a rolled slab with a wavy top edge
+  ripple(rnd) {
+    return {
+      r: lerp(3.8, 4.8, rnd()),
+      h: lerp(15, 19, rnd()),
+      amp: lerp(1, 1.8, rnd()),
+      waves: rnd() < 0.5 ? 2 : 3,
+    };
+  },
+};
+
 /* ---------- flat vases ---------- */
 
 // The right half of the silhouette, as segments from the bottom up.
 function makeFlat(rnd) {
-  const H = lerp(13, 17.5, rnd());
+  const H = lerp(13, 22, rnd());
   const n = 2 + Math.floor(rnd() * rnd() * 3.2); // 2..4 segments, fewer is more common
   const neckH = H * lerp(0.14, 0.24, rnd());
   const weights = Array.from({ length: n - 1 }, () => lerp(0.6, 1.4, rnd()));
@@ -167,6 +262,7 @@ function sampleSeg(s, k) {
 
 // right half outline without adjustments: from the bottom centre to the top of the neck
 function flatPointsRaw(f) {
+  if (f.half) return f.half.map((p) => [...p]);
   const pts = [];
   if (f.arch) {
     for (let i = 0; i <= 12; i++) {
@@ -214,17 +310,16 @@ function minWidth(pts, y0, y1) {
 export function flatShape(form) {
   const a = form.adj;
   const raw = flatPointsRaw(form);
-  const neck = form.segs[form.segs.length - 1];
+  const neckY = form.neckY ?? form.segs[form.segs.length - 1].y0;
   const H0 = raw[raw.length - 1][1];
   const pts = raw.map(([x, y]) => {
     // "open" widens or narrows the neck, fading in from the bottom of the neck
-    const k = y > neck.y0 ? Math.min(1, (y - neck.y0) / Math.max(0.01, H0 - neck.y0)) : 0;
+    const k = y > neckY ? Math.min(1, (y - neckY) / Math.max(0.01, H0 - neckY)) : 0;
     return [x * a.w * (1 + (a.open - 1) * k), y * a.h];
   });
-  let hole = null;
-  if (form.hole) hole = { y: form.hole.y * a.h, r: form.hole.r * a.hole * Math.min(a.w, a.h) };
+  const holes = (form.holes || (form.hole ? [form.hole] : [])).map((h) => ({ x: (h.x || 0) * a.w, y: h.y * a.h, r: h.r * a.hole * Math.min(a.w, a.h) }));
   const top = pts[pts.length - 1];
-  return { pts, hole, H: top[1], D: form.D, top: top[0] };
+  return { pts, holes, hole: holes[0] || null, H: top[1], D: form.D, top: top[0] };
 }
 
 /* ---------- round pieces ---------- */
@@ -236,6 +331,12 @@ function makeRound(type, rnd) {
     case 'mug': {
       const r = R(3.8, 4.6);
       const h = R(8.5, 10.5);
+      if (rnd() < 0.4) {
+        // a stepped mug: a wider foot band, then the cup
+        const h1 = h * R(0.25, 0.4);
+        const r1 = r - R(0.5, 0.9);
+        return { prof: [[r, 0], [r, h1], [r1, h1], [r1, h]] };
+      }
       const top = rnd() < 0.4 ? r * R(0.9, 1.08) : r;
       return { prof: [[r, 0], [top, h]] };
     }
@@ -303,207 +404,23 @@ export function handleSpec(form) {
   const H = p[p.length - 1][1];
   const yTop = H * 0.8;
   const yBot = H * 0.25;
-  const rAt = (y) => lerp(p[0][0], p[p.length - 1][0], y / H);
+  const rAt = (y) => radiusAt(p, y);
   return { yTop, yBot, rTop: rAt(yTop), rBot: rAt(yBot), out: Math.max(2.4, (yTop - yBot) * 0.42), width: 1.6, thick: SLAB };
 }
 
-/* ---------- measures shown in the table ---------- */
-
-export function measures(form) {
-  if (KINDS[form.type].family === 'flat') {
-    const s = flatShape(form);
-    return {
-      height: s.H,
-      width: Math.max(...s.pts.map((p) => p[0])) * 2,
-      depth: s.D,
-      open: s.top * 2,
-      hole: s.hole ? s.hole.r * 2 : null,
-    };
-  }
-  const p = roundProfile(form);
-  return { height: p[p.length - 1][1], width: Math.max(...p.map((q) => q[0])) * 2, open: p[p.length - 1][0] * 2, hole: null };
+// Ripple vase with adjustments: radius, height of the low points, wave amplitude.
+export function rippleShape(form) {
+  const a = form.adj;
+  return { r: form.r * a.w, h: form.h * a.h, amp: form.amp * a.open, waves: form.waves };
 }
+// height of the top edge at angle th
+export const rippleTop = (rp, th) => rp.h + (rp.amp * (1 + Math.cos(rp.waves * th))) / 2;
 
-/* ---------- difficulty (1–5 dots) ---------- */
-
-export function difficulty(form) {
-  let d;
-  if (form.type === 'flat') {
-    d = 2;
-    if (form.hole) d += 1;
-    if (form.arch) d += 1;
-    if (form.segs.length >= 4 || form.H > 17.5) d += 1;
-    if (form.segs.some((s) => s.kind === 'bulb')) d += 0.5;
-  } else {
-    d = { mug: 2, cup: 1, bowl: 1, tumbler: 2, bottle: 3, stack: 3 }[form.type];
-    if (form.type === 'bowl' && form.prof.length > 2) d += 1;
-    if (form.type === 'stack' && form.prof.length > 6) d += 1;
-  }
-  return Math.max(1, Math.min(5, Math.round(d)));
-}
-
-/* ---------- patterns (real size, in mm, already enlarged for shrinkage) ---------- */
-
-export function scaleFor(clay) {
-  return 1 + CLAYS[clay].shrink;
-}
-
-const MAX_W = 165; // fits an A4 page with margins
-const MAX_STRIP = 160;
-
-// A pattern part is a box (w × h, in mm) with shapes inside, drawn later into the PDF.
-// Cut lines are red; the caption sits at the top of the box.
-function part(w, h, caption, shapes) {
-  return { w, h, caption, shapes };
-}
-
-function rectStrips(len, wid, label, note, maxLen = MAX_STRIP) {
-  const n = Math.max(1, Math.ceil(len / maxLen));
-  const out = [];
-  for (let j = 0; j < n; j++) {
-    const l = len / n + (n > 1 ? 10 : 0); // 10 mm overlap to join the parts
-    out.push(part(l + 20, wid + 24, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''}${note ? ' · ' + note : ''}`, [{ t: 'rect', x: 10, y: 14, w: l, h: wid }]));
-  }
-  return out;
-}
-
-function polyLen(pts) {
-  let L = 0;
-  for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-  return L;
-}
-
-function polyArea(poly) {
-  let a = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const [x1, y1] = poly[i];
-    const [x2, y2] = poly[(i + 1) % poly.length];
-    a += x1 * y2 - x2 * y1;
-  }
-  return Math.abs(a) / 2;
-}
-
-// full outline (closed), counter-clockwise, from the right half
-export function fullOutline(half) {
-  const left = half.map(([x, y]) => [-x, y]).reverse();
-  const pts = [...half, ...left];
-  return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-4);
-}
-
-// Returns { parts, area (cm², finished size), info } — parts are real size in mm, already enlarged.
-export function pattern(form, clay, title = '') {
-  const s = scaleFor(clay);
-  const k = s * 10; // cm finished -> mm built
-  const parts = [];
-  let area = 0;
-  const info = {};
-
-  if (KINDS[form.type].family === 'flat') {
-    const fs = flatShape(form);
-    const outline = fullOutline(fs.pts);
-    const xs = outline.map((p) => p[0]);
-    const minX = Math.min(...xs);
-    const W = (Math.max(...xs) - minX) * k;
-    const Hm = fs.H * k;
-    const cx = -minX * k + 10;
-    const shapes = [{ t: 'path', pts: outline.map(([x, y]) => [(x - minX) * k + 10, 14 + Hm - y * k]) }];
-    if (fs.hole) shapes.push({ t: 'circle', cx, cy: 14 + Hm - fs.hole.y * k, r: fs.hole.r * k });
-    const mx = fs.top * k;
-    shapes.push({ t: 'dash', x1: cx - mx, y1: 12, x2: cx + mx, y2: 12 });
-    shapes.push({ t: 'label', x: cx, y: 11, text: 'opening (do not cut)', size: 6, align: 'center' });
-    parts.push(part(W + 20, Hm + 24, `${title} · A · front and back · cut 2`, shapes));
-
-    const stripLen = 2 * polyLen(fs.pts) * k;
-    const strips = rectStrips(stripLen, fs.D * k, `${title} · B · side strip`, `${Math.round(fs.D * k)} mm wide, ${(stripLen / 10).toFixed(1)} cm long in total`);
-    parts.push(...strips);
-    info.strip = { len: stripLen, wid: fs.D * k, n: strips.length };
-    if (fs.hole) {
-      const c = 2 * Math.PI * fs.hole.r * k;
-      parts.push(...rectStrips(c, fs.D * k, `${title} · C · hole strip`, 'lines the hole'));
-      info.holeStrip = c;
-    }
-    const panel = polyArea(outline) - (fs.hole ? Math.PI * fs.hole.r ** 2 : 0);
-    area = 2 * panel + (2 * polyLen(fs.pts) + (fs.hole ? 2 * Math.PI * fs.hole.r : 0)) * fs.D;
-    return { parts, area, info };
-  }
-
-  const p = roundProfile(form);
-  const rb = p[0][0] * k;
-  parts.push(part(rb * 2 + 20, rb * 2 + 24, `${title} · base`, [{ t: 'circle', cx: rb + 10, cy: rb + 14, r: rb }, { t: 'cross', cx: rb + 10, cy: rb + 14 }]));
-  area += Math.PI * p[0][0] ** 2;
-
-  let wall = 0;
-  let ring = 0;
-  info.pieces = [];
+// outer radius of a round profile at height y (the widest, where two walls meet)
+function radiusAt(p, y) {
+  let r = 0;
   for (let i = 0; i < p.length - 1; i++) {
     const [ra, ya] = p[i];
-    const [rbb, yb] = p[i + 1];
-    if (Math.abs(yb - ya) < 1e-6) {
-      ring += 1;
-      const R = Math.max(ra, rbb) * k;
-      const r = Math.min(ra, rbb) * k;
-      parts.push(part(2 * R + 20, 2 * R + 24, `${title} · ring ${ring}`, [{ t: 'circle', cx: R + 10, cy: R + 14, r: R }, { t: 'circle', cx: R + 10, cy: R + 14, r }]));
-      area += Math.PI * Math.abs(ra * ra - rbb * rbb);
-      info.pieces.push({ kind: 'ring', n: ring, inward: rbb < ra });
-      continue;
-    }
-    wall += 1;
-    const label = `${title} · wall ${wall}`;
-    const h = (yb - ya) * k;
-    const slant = Math.hypot(h, (rbb - ra) * k);
-    area += Math.PI * (ra + rbb) * Math.hypot(yb - ya, rbb - ra);
-    if (Math.abs(rbb - ra) * k < 0.8) {
-      const C = 2 * Math.PI * ((ra + rbb) / 2) * k;
-      const strips = rectStrips(C, slant, label, 'short side = height');
-      parts.push(...strips);
-      info.pieces.push({ kind: 'tube', n: wall, parts: strips.length, height: slant });
-      continue;
-    }
-    const a = Math.min(ra, rbb) * k;
-    const b = Math.max(ra, rbb) * k;
-    const La = (a * slant) / (b - a);
-    const Lb = La + slant;
-    const theta = (2 * Math.PI * b) / Lb;
-    let n = Math.max(1, Math.ceil(theta / 1.2));
-    while (2 * Lb * Math.sin(Math.min(Math.PI, theta / n) / 2) > MAX_W || Lb - La * Math.cos(theta / n / 2) > 250) n++;
-    const phi = theta / n;
-    const widerTop = rbb > ra;
-    info.pieces.push({ kind: 'cone', n: wall, parts: n, height: slant, widerTop });
-    for (let j = 0; j < n; j++) {
-      const arc = (Rr) => {
-        const out = [];
-        for (let q = 0; q <= 32; q++) {
-          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 32;
-          out.push([Rr * Math.cos(ang), Rr * Math.sin(ang)]);
-        }
-        return out;
-      };
-      let all = [...arc(Lb), ...arc(La).reverse()];
-      if (!widerTop) all = all.map(([x, y]) => [x, -y]);
-      const minX = Math.min(...all.map((q) => q[0]));
-      const minY = Math.min(...all.map((q) => q[1]));
-      const w = Math.max(...all.map((q) => q[0])) - minX;
-      const hh = Math.max(...all.map((q) => q[1])) - minY;
-      parts.push(part(w + 20, hh + 24, `${label}${n > 1 ? ` · part ${j + 1} of ${n}` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'}`, [{ t: 'path', pts: all.map(([x, y]) => [x - minX + 10, y - minY + 14]) }]));
-    }
-  }
-
-  const hs = handleSpec(form);
-  if (hs) {
-    const len = (Math.PI * hs.out * 0.9 + (hs.yTop - hs.yBot)) * k;
-    parts.push(part(len + 20, hs.width * k + 24, `${title} · handle strip`, [{ t: 'rect', x: 10, y: 14, w: len, h: hs.width * k, rx: 3 }]));
-    area += (len / k) * hs.width;
-  }
-  return { parts, area, info };
-}
-
-// Grams of clay: area × slab thickness × density, plus 20% for offcuts.
-export function clayGrams(form, clay) {
-  const s = scaleFor(clay);
-  const { area } = pattern(form, clay);
-  return Math.round((area * s * s * SLAB * 1.8 * 1.2) / 10) * 10;
-}
-
-export function builtHeight(form, clay) {
-  return r1(measures(form).height * scaleFor(clay));
-}
+    const [rb, yb] = p[i + 1];
+    if (ya === yb) continue;
+    if ((y - ya) * (y - yb)
