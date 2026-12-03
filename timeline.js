@@ -137,6 +137,30 @@ export function buildInstructions(form, clay, info, grams) {
     return [prep, cut, build];
   }
 
+  if (form.type === 'ripple') {
+    const n = info.pieces?.[0]?.parts || 1;
+    return [
+      prep,
+      {
+        title: 'Cut',
+        steps: [
+          'Cut the round base with the paper circle, the knife held straight up.',
+          `Cut the wall: a long strip with a wavy top edge${n > 1 ? `, in ${n} parts that join end to end` : ''}. Follow the wave slowly with the tip of the knife.`,
+          'Let the wall firm up until it bends without cracking but does not sag.',
+        ],
+      },
+      {
+        title: 'Build',
+        steps: [
+          'Score and slip a band about 1 cm wide along the edge of the base.',
+          `Stand the wall on its straight edge and wrap it round the base${n > 1 ? ', joining the parts as you go' : ''}. The wavy edge is the top.`,
+          'Where the two ends meet, cut them at an angle, score, slip and press them together, so the wave carries on round the join.',
+          'Press a thin coil of soft clay into the inside corner between the base and the wall, and smooth all the joins.',
+          'Smooth the wavy top edge with a damp sponge. Check that the piece stands straight, then cover it loosely with plastic.',
+        ],
+      },
+    ];
+  }
   const walls = info.pieces || [];
   const wallSteps = [];
   for (const w of walls) {
