@@ -303,4 +303,112 @@ export async function patternPDF(data) {
   for (const st of data.stages) {
     const line = `${st.title}${st.wait ? ` - at least ${st.wait} h` : ''}: ${st.text}`;
     const h = doc.splitTextToSize(clean(line), A4.w - 2 * M - 9).length * 9.5 * 0.3528 * 1.35;
-    y = ensureSpace(doc,
+    y = ensureSpace(doc, y, h + 2, head);
+    text(doc, '-', M + 2, y, { size: 9.5, color: GREY });
+    y += text(doc, line, M + 9, y, { size: 9.5, maxW: A4.w - 2 * M - 9 }) + 1.5;
+  }
+
+  // pattern pages
+  const pages = layoutParts(data.parts);
+  pages.forEach((items, i) => {
+    doc.addPage();
+    header(doc, `${head} · pattern ${i + 1} of ${pages.length}`);
+    if (data.patternNote) text(doc, data.patternNote, M, 11.5, { size: 7, color: GREY });
+    scaleBar(doc, A4.w - M - 88, 9.5);
+    for (const it of items) drawPart(doc, it.part, it.x, it.y);
+  });
+
+  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - pattern.pdf`);
+}
+
+/* ---------- the certificate ---------- */
+
+/*
+ data = {
+   app, name, image, maker, rows: [[label, value]], level,
+   stages: [{ title, start, end, took, photo }], photos: [dataURL]
+ }
+*/
+export async function certificatePDF(data) {
+  const doc = await newDoc();
+  const head = `${data.app} · ${data.name}`;
+  header(doc, data.app, 'Certificate of making');
+
+  let y = M + 10;
+  text(doc, 'This piece exists.', A4.w / 2, y, { size: 11, color: GREY, align: 'center' });
+  y += 7;
+  text(doc, data.name, A4.w / 2, y, { size: 26, bold: true, align: 'center' });
+  y += 13;
+  if (data.maker) {
+    text(doc, `Made by hand by ${data.maker}`, A4.w / 2, y, { size: 11, align: 'center' });
+    y += 8;
+  }
+
+  // the render and the real piece, side by side
+  const half = (A4.w - 2 * M - 6) / 2;
+  const h1 = image(doc, data.image, M, y, half, 80);
+  const h2 = image(doc, data.photos[0], M + half + 6, y, half, 80);
+  if (h1 || h2) {
+    const yy = y + Math.max(h1, h2) + 1.5;
+    text(doc, 'Chosen on screen', M + half / 2, yy, { size: 8, color: GREY, align: 'center' });
+    if (h2) text(doc, 'Made in clay', M + half + 6 + half / 2, yy, { size: 8, color: GREY, align: 'center' });
+    y = yy + 8;
+  }
+
+  // the two numbers
+  const box = (label, value, x) => {
+    text(doc, label, x, y, { size: 9, color: GREY });
+    text(doc, value, x, y + 5, { size: 16, bold: true });
+  };
+  box('Chosen in', data.chosenIn, M);
+  box('Made in', data.madeIn, A4.w / 2);
+  y += 16;
+
+  y = table(doc, [['Difficulty', data.level, 'dots'], ...data.rows], y);
+
+  // stages with dates
+  y = ensureSpace(doc, y, 30, head);
+  y += text(doc, 'Timeline', M, y, { size: 11, bold: true }) + 2;
+  const cols = [M, M + 46, M + 96, M + 146];
+  ['Stage', 'Started', 'Finished', 'Took'].forEach((c, i) => text(doc, c, cols[i], y, { size: 8.5, color: GREY }));
+  y += 5;
+  for (const st of data.stages) {
+    y = ensureSpace(doc, y, 7, head);
+    rule(doc, y);
+    text(doc, st.title, cols[0], y + 1.6, { size: 9 });
+    text(doc, st.start, cols[1], y + 1.6, { size: 9 });
+    text(doc, st.end, cols[2], y + 1.6, { size: 9 });
+    text(doc, st.took, cols[3], y + 1.6, { size: 9 });
+    y += 6.5;
+  }
+  rule(doc, y);
+  y += 8;
+
+  // archive of photos
+  const shots = [
+    ...data.stages.filter((s) => s.photo).map((s) => ({ url: s.photo, caption: s.title })),
+    ...data.photos.slice(1).map((url) => ({ url, caption: 'Finished' })),
+  ];
+  if (shots.length) {
+    y = ensureSpace(doc, y, 60, head);
+    y += text(doc, 'Archive', M, y, { size: 11, bold: true }) + 3;
+    const cw = (A4.w - 2 * M - 8) / 3;
+    let col = 0;
+    let rowH = 0;
+    for (const s of shots) {
+      if (col === 0) y = ensureSpace(doc, y, cw + 8, head);
+      const x = M + col * (cw + 4);
+      const h = image(doc, s.url, x, y, cw, cw);
+      text(doc, s.caption, x + cw / 2, y + h + 1.2, { size: 8, color: GREY, align: 'center' });
+      rowH = Math.max(rowH, h + 7);
+      col++;
+      if (col === 3) {
+        col = 0;
+        y += rowH;
+        rowH = 0;
+      }
+    }
+  }
+
+  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - certificate.pdf`);
+}
