@@ -1105,4 +1105,9 @@ document.getElementById('brand').addEventListener('click', () => {
 
 if (FAST) document.body.classList.add('fast');
 window.addEventListener('hashchange', route);
-// Opening or refreshing the site always
+// Opening or refreshing the site always starts at the beginning.
+if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname + location.search);
+store
+  .init()
+  .catch((e) => console.error('Accounts are not available:', e))
+  .finally(() => route());
