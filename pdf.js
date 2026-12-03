@@ -93,10 +93,54 @@ function ensureSpace(doc, y, need, headLeft) {
 /* ---------- the pattern ---------- */
 
 // Draws one pattern part with its top-left corner at (x, y).
+// A tile is a piece of a part too big for one sheet: only its window is drawn.
 function drawPart(doc, part, x, y) {
   text(doc, part.caption, x + 10, y + 4.5, { size: 7 });
+  if (part.tile) {
+    const tl = part.tile;
+    doc.saveGraphicsState();
+    doc.rect(x, y + 7, part.w, part.h - 7, null);
+    doc.clip();
+    doc.discardPath();
+    x -= tl.ox;
+    y -= tl.oy;
+  }
+  drawShapes(doc, part.shapes, x, y);
+  if (part.tile) {
+    doc.restoreGraphicsState();
+    drawTileMarks(doc, part, x + part.tile.ox, y + part.tile.oy);
+  }
+}
+
+// Dashed bands show where two sheets overlap: glue them so the marks line up.
+function drawTileMarks(doc, part, x, y) {
+  const { col, row, cols, rows } = part.tile;
+  doc.setDrawColor(...GREY);
+  doc.setLineWidth(0.2);
+  doc.setLineDashPattern([2, 2], 0);
+  doc.rect(x, y + 7, part.w, part.h - 7, 'S');
+  if (col < cols - 1) doc.line(x + part.w - OVERLAP, y + 7, x + part.w - OVERLAP, y + part.h);
+  if (row < rows - 1) doc.line(x, y + part.h - OVERLAP, x + part.w, y + part.h - OVERLAP);
+  doc.setLineDashPattern([], 0);
+  // registration crosses in the overlap corners
+  const cross = (cx, cy) => {
+    doc.setDrawColor(...INK);
+    doc.line(cx - 3, cy, cx + 3, cy);
+    doc.line(cx, cy - 3, cx, cy + 3);
+  };
+  if (col < cols - 1) {
+    cross(x + part.w - OVERLAP / 2, y + 7 + (part.h - 7) / 3);
+    cross(x + part.w - OVERLAP / 2, y + 7 + (2 * (part.h - 7)) / 3);
+  }
+  if (row < rows - 1) {
+    cross(x + part.w / 3, y + part.h - OVERLAP / 2);
+    cross(x + (2 * part.w) / 3, y + part.h - OVERLAP / 2);
+  }
+}
+
+function drawShapes(doc, shapes, x, y) {
   doc.setLineWidth(0.3);
-  for (const s of part.shapes) {
+  for (const s of shapes) {
     doc.setDrawColor(...RED);
     if (s.t === 'path') {
       const [x0, y0] = s.pts[0];
@@ -123,6 +167,25 @@ function drawPart(doc, part, x, y) {
       doc.setLineWidth(0.3);
     } else if (s.t === 'label') {
       text(doc, s.text, x + s.x, y + s.y - 2.2, { size: s.size || 6, align: s.align || 'left' });
+    } else if (s.t === 'dim') {
+      // a measure line with small end ticks and its length written on it
+      doc.setDrawColor(...GREY);
+      doc.setLineWidth(0.15);
+      const vertical = Math.abs(s.x1 - s.x2) < 0.01;
+      doc.line(x + s.x1, y + s.y1, x + s.x2, y + s.y2);
+      if (vertical) {
+        doc.line(x + s.x1 - 1.5, y + s.y1, x + s.x1 + 1.5, y + s.y1);
+        doc.line(x + s.x2 - 1.5, y + s.y2, x + s.x2 + 1.5, y + s.y2);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(...GREY);
+        doc.text(clean(s.text), x + s.x1 + 2.2, y + (s.y1 + s.y2) / 2, { angle: 90, align: 'center' });
+      } else {
+        doc.line(x + s.x1, y + s.y1 - 1.5, x + s.x1, y + s.y1 + 1.5);
+        doc.line(x + s.x2, y + s.y2 - 1.5, x + s.x2, y + s.y2 + 1.5);
+        text(doc, s.text, x + (s.x1 + s.x2) / 2, y + s.y1 + 0.8, { size: 7, color: GREY, align: 'center' });
+      }
+      doc.setLineWidth(0.3);
     }
   }
 }
@@ -137,9 +200,35 @@ function scaleBar(doc, x, y) {
   text(doc, '50 mm - check with a ruler', x + 52, y - 1.4, { size: 7, color: GREY });
 }
 
+const OVERLAP = 12; // mm shared by two sheets of a big part
+const SHEET_W = A4.w - 2 * 6;
+const SHEET_H = A4.h - 5 - 16;
+
+// A part bigger than one sheet is cut into tiles that overlap by OVERLAP mm.
+function tile(part) {
+  if (part.w <= SHEET_W && part.h <= SHEET_H) return [part];
+  const cols = Math.max(1, Math.ceil((part.w - OVERLAP) / (SHEET_W - OVERLAP)));
+  const rows = Math.max(1, Math.ceil((part.h - 7 - OVERLAP) / (SHEET_H - 7 - OVERLAP)));
+  const tw = Math.min(SHEET_W, (part.w - OVERLAP) / cols + OVERLAP);
+  const th = Math.min(SHEET_H, (part.h - 7 - OVERLAP) / rows + OVERLAP + 7);
+  const out = [];
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      out.push({
+        w: tw,
+        h: th,
+        caption: `${part.caption} · sheet ${r * cols + c + 1} of ${rows * cols} (glue on the dashed band)`,
+        shapes: part.shapes,
+        tile: { ox: c * (tw - OVERLAP), oy: r * (th - 7 - OVERLAP), col: c, row: r, cols, rows },
+      });
+    }
+  return out;
+}
+
 // Shelf packing of the parts on A4 pages.
 function layoutParts(parts) {
-  const W = A4.w - 2 * 6;
+  parts = parts.flatMap(tile);
+  const W = SHEET_W;
   const top = 16;
   const bottom = A4.h - 5;
   const pages = [];
@@ -214,111 +303,4 @@ export async function patternPDF(data) {
   for (const st of data.stages) {
     const line = `${st.title}${st.wait ? ` - at least ${st.wait} h` : ''}: ${st.text}`;
     const h = doc.splitTextToSize(clean(line), A4.w - 2 * M - 9).length * 9.5 * 0.3528 * 1.35;
-    y = ensureSpace(doc, y, h + 2, head);
-    text(doc, '-', M + 2, y, { size: 9.5, color: GREY });
-    y += text(doc, line, M + 9, y, { size: 9.5, maxW: A4.w - 2 * M - 9 }) + 1.5;
-  }
-
-  // pattern pages
-  const pages = layoutParts(data.parts);
-  pages.forEach((items, i) => {
-    doc.addPage();
-    header(doc, `${head} · pattern ${i + 1} of ${pages.length}`);
-    scaleBar(doc, A4.w - M - 88, 9.5);
-    for (const it of items) drawPart(doc, it.part, it.x, it.y);
-  });
-
-  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - pattern.pdf`);
-}
-
-/* ---------- the certificate ---------- */
-
-/*
- data = {
-   app, name, image, maker, rows: [[label, value]], level,
-   stages: [{ title, start, end, took, photo }], photos: [dataURL]
- }
-*/
-export async function certificatePDF(data) {
-  const doc = await newDoc();
-  const head = `${data.app} · ${data.name}`;
-  header(doc, data.app, 'Certificate of making');
-
-  let y = M + 10;
-  text(doc, 'This piece exists.', A4.w / 2, y, { size: 11, color: GREY, align: 'center' });
-  y += 7;
-  text(doc, data.name, A4.w / 2, y, { size: 26, bold: true, align: 'center' });
-  y += 13;
-  if (data.maker) {
-    text(doc, `Made by hand by ${data.maker}`, A4.w / 2, y, { size: 11, align: 'center' });
-    y += 8;
-  }
-
-  // the render and the real piece, side by side
-  const half = (A4.w - 2 * M - 6) / 2;
-  const h1 = image(doc, data.image, M, y, half, 80);
-  const h2 = image(doc, data.photos[0], M + half + 6, y, half, 80);
-  if (h1 || h2) {
-    const yy = y + Math.max(h1, h2) + 1.5;
-    text(doc, 'Chosen on screen', M + half / 2, yy, { size: 8, color: GREY, align: 'center' });
-    if (h2) text(doc, 'Made in clay', M + half + 6 + half / 2, yy, { size: 8, color: GREY, align: 'center' });
-    y = yy + 8;
-  }
-
-  // the two numbers
-  const box = (label, value, x) => {
-    text(doc, label, x, y, { size: 9, color: GREY });
-    text(doc, value, x, y + 5, { size: 16, bold: true });
-  };
-  box('Chosen in', data.chosenIn, M);
-  box('Made in', data.madeIn, A4.w / 2);
-  y += 16;
-
-  y = table(doc, [['Difficulty', data.level, 'dots'], ...data.rows], y);
-
-  // stages with dates
-  y = ensureSpace(doc, y, 30, head);
-  y += text(doc, 'Timeline', M, y, { size: 11, bold: true }) + 2;
-  const cols = [M, M + 46, M + 96, M + 146];
-  ['Stage', 'Started', 'Finished', 'Took'].forEach((c, i) => text(doc, c, cols[i], y, { size: 8.5, color: GREY }));
-  y += 5;
-  for (const st of data.stages) {
-    y = ensureSpace(doc, y, 7, head);
-    rule(doc, y);
-    text(doc, st.title, cols[0], y + 1.6, { size: 9 });
-    text(doc, st.start, cols[1], y + 1.6, { size: 9 });
-    text(doc, st.end, cols[2], y + 1.6, { size: 9 });
-    text(doc, st.took, cols[3], y + 1.6, { size: 9 });
-    y += 6.5;
-  }
-  rule(doc, y);
-  y += 8;
-
-  // archive of photos
-  const shots = [
-    ...data.stages.filter((s) => s.photo).map((s) => ({ url: s.photo, caption: s.title })),
-    ...data.photos.slice(1).map((url) => ({ url, caption: 'Finished' })),
-  ];
-  if (shots.length) {
-    y = ensureSpace(doc, y, 60, head);
-    y += text(doc, 'Archive', M, y, { size: 11, bold: true }) + 3;
-    const cw = (A4.w - 2 * M - 8) / 3;
-    let col = 0;
-    let rowH = 0;
-    for (const s of shots) {
-      if (col === 0) y = ensureSpace(doc, y, cw + 8, head);
-      const x = M + col * (cw + 4);
-      const h = image(doc, s.url, x, y, cw, cw);
-      text(doc, s.caption, x + cw / 2, y + h + 1.2, { size: 8, color: GREY, align: 'center' });
-      rowH = Math.max(rowH, h + 7);
-      col++;
-      if (col === 3) {
-        col = 0;
-        y += rowH;
-        rowH = 0;
-      }
-    }
-  }
-
-  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - certificate.pdf`);
-}
+    y = ensureSpace(doc,
