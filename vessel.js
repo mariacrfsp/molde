@@ -3,7 +3,7 @@
 //
 // Two families:
 //  - "flat": a flat vase. Front and back are the same cut-out silhouette, joined by a side strip.
-//  - "round": cylinders, cones and rings (mug, cup, bowl, tumbler, bottle, jar).
+//  - "round": cylinders, cones and rings (mug, cup, bowl, tumbler, bottle, stacked vase).
 //    Each wall unrolls into a rectangle or a ring sector.
 
 export const KINDS = {
@@ -20,12 +20,26 @@ export const KINDS = {
   bottle: { label: 'Bottle', family: 'round' },
   jar: { label: 'Jar', family: 'round' },
   stack: { label: 'Stacked vase', family: 'round' },
+  // from the reference board
+  halfmoon: { label: 'Moon vase', family: 'flat' },
+  circles: { label: 'Bubble vase', family: 'flat' },
+  wavy: { label: 'Wavy vase', family: 'flat' },
+  cutout: { label: 'Cut-out vase', family: 'flat' },
+  tallwave: { label: 'Tall wave vase', family: 'flat' },
+  eared: { label: 'Amphora', family: 'flat' },
+  ringvase: { label: 'Ring vase', family: 'flat' },
+  ringcup: { label: 'Ring cup', family: 'round', handle: true },
+  spout: { label: 'Spout jug', family: 'round', handle: true },
+  longneck: { label: 'Long-neck bottle', family: 'round', handle: true },
 };
 
 // How often each kind appears on the home page.
-const KIND_WEIGHTS = { flat: 7, soft: 6, jar: 3, wave: 1, moon: 1, amphora: 1, ripple: 1, mug: 2, cup: 1, bowl: 2, tumbler: 1, bottle: 2 };
-// These look almost the same every time, so each one appears only once.
-const ONCE = new Set(['wave', 'moon', 'amphora', 'ripple']);
+const KIND_WEIGHTS = {
+  flat: 8, mug: 2, cup: 1, bowl: 2, tumbler: 1, bottle: 2,
+  halfmoon: 1, circles: 1, wavy: 1, cutout: 1, tallwave: 1, eared: 1, ringvase: 1, ripple: 1, ringcup: 1, spout: 1, longneck: 1,
+};
+// These are designed pieces: each one appears once, and only comes back after all the others have been shown.
+const ONCE = new Set(['halfmoon', 'circles', 'wavy', 'cutout', 'tallwave', 'eared', 'ringvase', 'ripple', 'ringcup', 'spout', 'longneck']);
 const used = new Set();
 
 // Clay shrinks as it dries and fires: the patterns are made bigger to compensate.
@@ -68,6 +82,7 @@ let bag = [];
 let lastKind = null;
 export function randomKind() {
   if (!bag.length) {
+    if ([...ONCE].every((k) => used.has(k))) used.clear();
     for (const [k, w] of Object.entries(KIND_WEIGHTS)) if (!used.has(k)) for (let i = 0; i < w; i++) bag.push(k);
     for (let i = bag.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -115,6 +130,31 @@ export function makeForm(type, seed) {
 }
 
 /* ---------- designed pieces (from the reference board) ---------- */
+
+// a smooth curve through some points (Catmull-Rom)
+function curve(pts, n = 14) {
+  const P = [pts[0], ...pts, pts[pts.length - 1]];
+  const out = [];
+  for (let i = 1; i < P.length - 2; i++) {
+    const [a, b, c, d] = [P[i - 1], P[i], P[i + 1], P[i + 2]];
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      out.push([0, 1].map((j) => 0.5 * (2 * b[j] + (-a[j] + c[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (-a[j] + 3 * b[j] - 3 * c[j] + d[j]) * t ** 3)));
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+// right half from a width function
+function halfFrom(w, H, n = 120) {
+  const h = [[0, 0]];
+  for (let i = 0; i <= n; i++) {
+    const y = (H * i) / n;
+    h.push([Math.max(0.05, w(y)), y]);
+  }
+  return h;
+}
+const scalePts = (pts, sx, sy) => pts.map(([x, y]) => [x * sx, y * sy]);
 
 // Each returns the data of one piece; the seed only changes its proportions a little.
 // Flat designs give the right half of the outline, from the bottom centre up to the top of the neck.
@@ -239,6 +279,107 @@ const DESIGNS = {
       if (r >= 1) out.hole = { y: best.y, r };
     }
     return out;
+  },
+
+  // a moon: a circle cut flat at the bottom. The side strip wraps the panels at the top;
+  // at the bottom the panels stand on the table and the base sits between them.
+  halfmoon(rnd) {
+    const R = lerp(7.2, 8.6, rnd());
+    const cut = R * lerp(0.5, 0.65, rnd());
+    const slot = lerp(2, 2.8, rnd());
+    const a0 = Math.asin(-cut / R);
+    const aTop = Math.acos(slot / 2 / R);
+    const half = [[0, 0]];
+    for (let i = 0; i <= 60; i++) {
+      const a = a0 + ((aTop - a0) * i) / 60;
+      half.push([R * Math.cos(a), R * Math.sin(a) + cut]);
+    }
+    return { half, H: R + cut, neckY: R + cut - 0.5, D: lerp(5, 6, rnd()), segs: null, wrap: { R, cut } };
+  },
+
+  // circles stacked one on the other, a small neck on top
+  circles(rnd) {
+    const s = lerp(0.9, 1.1, rnd());
+    const C = [[4.6, 4.6], [11.2, 3.3], [16.1, 2.3]].map(([y, r]) => [y * s, r * s * lerp(0.92, 1.08, rnd())]);
+    const lift = 0.8; // cut flat at the bottom so it stands
+    const neck = 0.9 * s;
+    const H = 19.5 * s - lift;
+    const w = (y0) => {
+      const y = y0 + lift;
+      let m = 0;
+      for (const [cy, r] of C) {
+        const a = r * r - (y - cy) ** 2;
+        if (a > 0) m = Math.max(m, Math.sqrt(a));
+      }
+      if (y > C[2][0]) m = Math.max(m, neck);
+      return m;
+    };
+    return { half: halfFrom(w, H), H, neckY: H - 2, D: lerp(5, 6, rnd()), segs: null };
+  },
+
+  // sides that go in and out three times
+  wavy(rnd) {
+    const H = lerp(17.5, 20.5, rnd());
+    const body = H - 4;
+    const base = lerp(3.3, 3.8, rnd());
+    const amp = lerp(1.1, 1.5, rnd());
+    const per = body / 2.5;
+    const neck = lerp(0.9, 1.3, rnd());
+    const w = (y) => {
+      if (y <= body) return base + amp * Math.cos((2 * Math.PI * y) / per);
+      const end = base + amp * Math.cos((2 * Math.PI * body) / per);
+      return lerp(end, neck, Math.min(1, (y - body) / 1.2));
+    };
+    return { half: halfFrom(w, H), H, neckY: body, D: lerp(4.5, 6, rnd()), segs: null };
+  },
+
+  // an amphora shape with an oval hole cut through the body
+  cutout(rnd) {
+    const s = lerp(0.92, 1.08, rnd());
+    const half = [[0, 0], ...scalePts(curve([[2.8, 0], [4.6, 4], [5.2, 8], [3.6, 12], [1.6, 14.5], [1.6, 17], [2.4, 18]]), s, s)];
+    return { half, H: 18 * s, neckY: 14.5 * s, D: lerp(5, 6, rnd()), segs: null, hole: { y: 7.8 * s, r: 1.5 * s, ry: 2.8 * s } };
+  },
+
+  // tall and narrow: one wavy side, one straight side
+  tallwave(rnd) {
+    const H = lerp(21, 24, rnd());
+    const k = H / 23;
+    const right = lerp(2.2, 2.6, rnd());
+    const left = curve([[-2.6, 0], [-4.0, 5], [-2.6, 10], [-4.0, 15], [-2.4, 20], [-1.4, 23]].map(([x, y]) => [x, y * k]));
+    // from the right end of the opening, round the piece, to its left end
+    const side = [[right, H], [right, 0], ...left];
+    return { side, mouth: [-1.4, right], H, neckY: H - 2.5, D: lerp(4.5, 5.5, rnd()), segs: null };
+  },
+
+  // an amphora with two round ears near the top
+  eared(rnd) {
+    const s = lerp(0.92, 1.08, rnd());
+    const body = scalePts(curve([[2.4, 0], [4.8, 6], [4.4, 11], [2.2, 14.5], [2.0, 18], [2.6, 18.6]]), s, s);
+    const ear = { x: 3.6 * s, y: 14.3 * s, r: 1.8 * s };
+    const H = 18.6 * s;
+    const bodyAt = (y) => {
+      for (let i = 0; i < body.length - 1; i++) {
+        const [xa, ya] = body[i];
+        const [xb, yb] = body[i + 1];
+        if ((y - ya) * (y - yb) <= 0 && ya !== yb) return lerp(xa, xb, (y - ya) / (yb - ya));
+      }
+      return body[body.length - 1][0];
+    };
+    const w = (y) => {
+      let m = bodyAt(y);
+      const dy = y - ear.y;
+      if (Math.abs(dy) < ear.r) m = Math.max(m, ear.x + Math.sqrt(ear.r * ear.r - dy * dy));
+      return m;
+    };
+    const holes = [-1, 1].map((sg) => ({ x: sg * ear.x, y: ear.y, r: 0.85 * s }));
+    return { half: halfFrom(w, H, 160), H, neckY: 15 * s, D: lerp(5, 6, rnd()), segs: null, holes, hole: holes[0] };
+  },
+
+  // a narrow neck, a wide body with a round hole through it
+  ringvase(rnd) {
+    const s = lerp(0.92, 1.08, rnd());
+    const half = [[0, 0], ...scalePts(curve([[2.2, 0], [2.8, 2], [5.6, 9], [5.0, 13], [1.4, 18], [1.4, 21], [2.8, 23]]), s, s)];
+    return { half, H: 23 * s, neckY: 18 * s, D: lerp(4.5, 5.5, rnd()), segs: null, hole: { y: 10 * s, r: 2.3 * s } };
   },
 
   // a rolled slab with a wavy top edge
@@ -370,19 +511,37 @@ function minWidth(pts, y0, y1) {
 }
 
 // The flat vase with its adjustments applied: { pts (right half), hole, H, D, top }
+// outline: the whole closed outline. stripLen: length of the side strip (all round, except the opening).
+// mouthX / top: centre and half-width of the opening.
 export function flatShape(form) {
   const a = form.adj;
-  const raw = flatPointsRaw(form);
   const neckY = form.neckY ?? form.segs[form.segs.length - 1].y0;
-  const H0 = raw[raw.length - 1][1];
-  const pts = raw.map(([x, y]) => {
-    // "open" widens or narrows the neck, fading in from the bottom of the neck
+  const raw = form.side ? form.side : flatPointsRaw(form);
+  const H0 = Math.max(...raw.map((p) => p[1]));
+  const cx = form.side ? (form.mouth[0] + form.mouth[1]) / 2 : 0;
+  // "open" widens or narrows the neck, fading in from the bottom of the neck
+  const adjust = ([x, y]) => {
     const k = y > neckY ? Math.min(1, (y - neckY) / Math.max(0.01, H0 - neckY)) : 0;
-    return [x * a.w * (1 + (a.open - 1) * k), y * a.h];
-  });
-  const holes = (form.holes || (form.hole ? [form.hole] : [])).map((h) => ({ x: (h.x || 0) * a.w, y: h.y * a.h, r: h.r * a.hole * Math.min(a.w, a.h) }));
+    return [(cx + (x - cx) * (1 + (a.open - 1) * k)) * a.w, y * a.h];
+  };
+  const holes = (form.holes || (form.hole ? [form.hole] : [])).map((h) => ({
+    x: (h.x || 0) * a.w,
+    y: h.y * a.h,
+    r: h.r * a.hole * Math.min(a.w, a.h),
+    ry: h.ry ? h.ry * a.hole * Math.min(a.w, a.h) : null,
+  }));
+  const D = form.D * (a.d ?? 1);
+  if (form.side) {
+    const outline = raw.map(adjust);
+    const [x1] = outline[0];
+    const [x0] = outline[outline.length - 1];
+    return { pts: null, outline, stripLen: polyLen(outline), holes, hole: holes[0] || null, H: H0 * a.h, D, top: Math.abs(x1 - x0) / 2, mouthX: (x0 + x1) / 2 };
+  }
+  const pts = raw.map(adjust);
   const top = pts[pts.length - 1];
-  return { pts, holes, hole: holes[0] || null, H: top[1], D: form.D * (a.d ?? 1), top: top[0] };
+  const out = { pts, outline: fullOutline(pts), stripLen: 2 * polyLen(pts), holes, hole: holes[0] || null, H: top[1], D, top: top[0], mouthX: 0 };
+  if (form.wrap) out.wrap = { R: form.wrap.R, cut: form.wrap.cut, sx: a.w, sy: a.h };
+  return out;
 }
 
 /* ---------- round pieces ---------- */
@@ -440,6 +599,26 @@ function makeRound(type, rnd) {
       ];
       return { prof };
     }
+    case 'ringcup': {
+      // a cup with a flat ring for a handle, level with the rim
+      const r = R(4.1, 4.7);
+      const h = R(7, 8.5);
+      return { prof: [[r, 0], [r, 1.6], [r * R(1.03, 1.07), h]], tab: { len: R(3, 3.6), w: R(3.6, 4.2), hole: R(0.9, 1.1) } };
+    }
+    case 'spout': {
+      // a wide low body, a cone, a tall neck, and a strap handle
+      const s = R(0.92, 1.08);
+      const prof = [[5.6, 0], [6, 4], [5.4, 6.5], [2, 8.6], [1.4, 10], [1.4, 18], [1.7, 18.6]].map(([r, y]) => [r * s, y * s]);
+      const strap = [[-1.3, 16.8], [-4.2, 15.6], [-4.6, 11], [-3.4, 8.6]].map(([x, y]) => [x * s, y * s]);
+      return { prof, strap, spout: 0.9 * s };
+    }
+    case 'longneck': {
+      // a bottle with a very long neck and a strap handle
+      const s = R(0.92, 1.05);
+      const prof = [[4.2, 0], [4.3, 9], [3.4, 10.6], [1.4, 12.2], [1.2, 24], [1.5, 25]].map(([r, y]) => [r * s, y * s]);
+      const strap = [[-1.1, 22.5], [-2.8, 21.5], [-3.3, 16], [-3.6, 10.6]].map(([x, y]) => [x * s, y * s]);
+      return { prof, strap };
+    }
     case 'stack':
     default: {
       const tiers = rnd() < 0.55 ? 2 : 3;
@@ -472,6 +651,13 @@ export function roundProfile(form) {
 
 export function handleSpec(form) {
   if (!KINDS[form.type].handle) return null;
+  const a = form.adj;
+  if (form.strap) return { strap: form.strap.map(([x, y]) => [x * a.w, y * a.h]), width: 1.6, thick: SLAB };
+  if (form.tab) {
+    const p = roundProfile(form);
+    const top = p[p.length - 1];
+    return { tab: { ...form.tab, y: top[1] - 0.9, r: top[0] } };
+  }
   const p = roundProfile(form);
   const H = p[p.length - 1][1];
   const yTop = H * 0.8;
@@ -505,9 +691,10 @@ function radiusAt(p, y) {
 export function measures(form) {
   if (KINDS[form.type].family === 'flat') {
     const s = flatShape(form);
+    const xs = s.outline.map((p) => p[0]);
     return {
       height: s.H,
-      width: Math.max(...s.pts.map((p) => p[0])) * 2,
+      width: Math.max(...xs) - Math.min(...xs),
       depth: s.D,
       open: s.top * 2,
       hole: s.hole ? s.hole.r * 2 : null,
@@ -525,8 +712,9 @@ export function measures(form) {
 
 export function difficulty(form) {
   let d;
-  if (form.type in { wave: 1, moon: 1, amphora: 1, ripple: 1, soft: 1 }) {
-    d = { wave: 3, moon: 2, amphora: 4, ripple: 2, soft: 3 }[form.type] + (form.type === 'soft' && form.hole ? 1 : 0);
+  const designed = { wave: 3, moon: 2, amphora: 4, ripple: 2, soft: 3, halfmoon: 3, circles: 3, wavy: 3, cutout: 4, tallwave: 3, eared: 4, ringvase: 4, ringcup: 3, spout: 4, longneck: 5 };
+  if (form.type in designed) {
+    d = designed[form.type] + (form.type === 'soft' && form.hole ? 1 : 0);
   } else if (form.type === 'flat') {
     d = 2;
     if (form.hole) d += 1;
@@ -610,9 +798,11 @@ export function pattern(form, clay, title = '') {
   let area = 0;
   const info = {};
 
+  if (KINDS[form.type].family === 'flat' && form.wrap) return wrapPattern(form, clay, title, k, t);
+
   if (KINDS[form.type].family === 'flat') {
     const fs = flatShape(form);
-    const outline = fullOutline(fs.pts);
+    const outline = fs.outline;
     const xs = outline.map((p) => p[0]);
     const minX = Math.min(...xs);
     const W = (Math.max(...xs) - minX) * k;
@@ -620,26 +810,38 @@ export function pattern(form, clay, title = '') {
     const cx = -minX * k + 10;
     const shapes = [{ t: 'path', pts: outline.map(([x, y]) => [(x - minX) * k + 10, 18 + Hm - y * k]) }];
     for (const h of fs.holes) {
-      shapes.push({ t: 'circle', cx: cx + h.x * k, cy: 18 + Hm - h.y * k, r: h.r * k });
-      shapes.push({ t: 'label', x: cx + h.x * k, y: 18 + Hm - h.y * k + 1, text: `Ø ${cm(h.r * 2 * k)}`, size: 6, align: 'center' });
+      const hx = cx + h.x * k;
+      const hy = 18 + Hm - h.y * k;
+      if (h.ry) {
+        const ell = [];
+        for (let i = 0; i <= 48; i++) ell.push([hx + h.r * k * Math.cos((Math.PI * 2 * i) / 48), hy + h.ry * k * Math.sin((Math.PI * 2 * i) / 48)]);
+        shapes.push({ t: 'path', pts: ell });
+        shapes.push({ t: 'label', x: hx, y: hy + 1, text: `${cm(h.r * 2 * k)} × ${cm(h.ry * 2 * k)}`, size: 6, align: 'center' });
+      } else {
+        shapes.push({ t: 'circle', cx: hx, cy: hy, r: h.r * k });
+        shapes.push({ t: 'label', x: hx, y: hy + 1, text: `Ø ${cm(h.r * 2 * k)}`, size: 6, align: 'center' });
+      }
     }
     const mx = fs.top * k;
-    shapes.push({ t: 'dash', x1: cx - mx, y1: 16, x2: cx + mx, y2: 16 });
-    shapes.push({ t: 'label', x: cx, y: 15, text: 'opening (do not cut)', size: 6, align: 'center' });
+    const mc = cx + fs.mouthX * k;
+    shapes.push({ t: 'dash', x1: mc - mx, y1: 16, x2: mc + mx, y2: 16 });
+    shapes.push({ t: 'label', x: mc, y: 15, text: 'opening (do not cut)', size: 6, align: 'center' });
     shapes.push(dimV(W + 16, 18, 18 + Hm, cm(Hm)));
     shapes.push(dimH(10, 10 + W, 18 + Hm + 6, cm(W)));
     parts.push(part(W + 30, Hm + 30, `${title} · A · front and back · cut ×2`, shapes));
 
     // The strip stands between the two panels, so it is narrower than the depth by two slabs.
     const stripW = (fs.D - 2 * t) * k;
-    const stripLen = 2 * polyLen(fs.pts) * k;
+    const stripLen = fs.stripLen * k;
     const strips = rectStrips(stripLen, stripW, `${title} · B · side strip`, `${cm(stripW)} wide, ${cm(stripLen)} long in total`);
     parts.push(...strips);
     info.strip = { len: stripLen, wid: stripW, n: strips.n };
     // holes of the same size share one drawing
     const sizes = [];
     for (const h of fs.holes) {
-      const c = 2 * Math.PI * (h.r + t / 2) * k;
+      const ra = h.r + t / 2;
+      const rb = (h.ry || h.r) + t / 2;
+      const c = Math.PI * (3 * (ra + rb) - Math.sqrt((3 * ra + rb) * (ra + 3 * rb))) * k;
       const same = sizes.find((x) => Math.abs(x.c - c) < 0.5);
       if (same) same.times++;
       else sizes.push({ c, times: 1 });
@@ -649,10 +851,10 @@ export function pattern(form, clay, title = '') {
       parts.push(...rectStrips(x.c, stripW, `${title} · C${many} · hole strip`, `${cm(x.c)} long, lines the hole`, MAX_STRIP, x.times));
       info.holeStrip = x.c;
     });
-    const holeArea = fs.holes.reduce((sum, h) => sum + Math.PI * h.r ** 2, 0);
-    const holeLen = fs.holes.reduce((sum, h) => sum + 2 * Math.PI * h.r, 0);
+    const holeArea = fs.holes.reduce((sum, h) => sum + Math.PI * h.r * (h.ry || h.r), 0);
+    const holeLen = fs.holes.reduce((sum, h) => sum + Math.PI * (h.r + (h.ry || h.r)), 0);
     const panel = polyArea(outline) - holeArea;
-    area = 2 * panel + (2 * polyLen(fs.pts) + holeLen) * (fs.D - 2 * t);
+    area = 2 * panel + (fs.stripLen + holeLen) * (fs.D - 2 * t);
     info.holes = fs.holes.length;
     info.check = { height: fs.H * k, width: W, depth: stripW + 2 * t * k };
     return { parts, area, info };
@@ -766,13 +968,81 @@ export function pattern(form, clay, title = '') {
   }
 
   const hs = handleSpec(form);
-  if (hs) {
+  if (hs && hs.strap) {
+    const len = (polyLen(hs.strap) + 2) * k; // 1 cm extra at each end to join it
+    parts.push(part(len + 20, hs.width * k + 30, `${title} · handle strip · ${cm(len)} × ${cm(hs.width * k)}`, [{ t: 'rect', x: 10, y: 14, w: len, h: hs.width * k, rx: 3 }]));
+    area += (len / k) * hs.width;
+  } else if (hs && hs.tab) {
+    // a flat ring that sticks out at the rim: a tab with a round end and a hole
+    const L = (hs.tab.len + 1.2) * k; // 1.2 cm goes against the wall
+    const W = hs.tab.w * k;
+    const pts = [[10, 14], [10 + L - W / 2, 14]];
+    for (let i = 0; i <= 24; i++) {
+      const ang = -Math.PI / 2 + (Math.PI * i) / 24;
+      pts.push([10 + L - W / 2 + (W / 2) * Math.cos(ang), 14 + W / 2 + (W / 2) * Math.sin(ang)]);
+    }
+    pts.push([10, 14 + W], [10, 14]);
+    parts.push(part(L + 20, W + 30, `${title} · handle (flat ring) · press the flat end against the wall below the rim`, [
+      { t: 'path', pts },
+      { t: 'circle', cx: 10 + L - W / 2, cy: 14 + W / 2, r: hs.tab.hole * k },
+      dimH(10, 10 + L, W + 20, cm(L)),
+    ]));
+    area += (L / k) * (W / k);
+  } else if (hs) {
     const len = (Math.PI * hs.out * 0.9 + (hs.yTop - hs.yBot)) * k;
     parts.push(part(len + 20, hs.width * k + 30, `${title} · handle strip · ${cm(len)} × ${cm(hs.width * k)}`, [{ t: 'rect', x: 10, y: 14, w: len, h: hs.width * k, rx: 3 }]));
     area += (len / k) * hs.width;
   }
   info.check = { height: built, width: Math.max(...p.map((q) => q[0])) * 2 * k };
   return { parts, area, info };
+}
+
+// The moon vase: the curved strip goes round the outside of the two panels at the top,
+// the panels stand on the table, and the base sits between them.
+const WRAP_INSET = 0.8; // how far the panels sit inside the strip, cm
+function wrapPattern(form, clay, title, k, t) {
+  const fs = flatShape(form);
+  const { R, cut, sx, sy } = fs.wrap;
+  const parts = [];
+  const a0 = Math.asin(-cut / R);
+  const aTop = Math.acos(fs.top / sx / R);
+  // panel: the inside of the strip (one slab smaller all round the curve)
+  const inner = [];
+  for (let i = 0; i <= 60; i++) {
+    const a = a0 + ((Math.PI - 2 * a0) * i) / 60;
+    inner.push([(R - t) * Math.cos(a) * sx, Math.max(0, (R - t) * Math.sin(a) * sy + cut * sy)]);
+  }
+  const xs = inner.map((p) => p[0]);
+  const minX = Math.min(...xs);
+  const W = (Math.max(...xs) - minX) * k;
+  const Hp = Math.max(...inner.map((p) => p[1])) * k;
+  const cx = -minX * k + 10;
+  const panel = [{ t: 'path', pts: inner.map(([x, y]) => [(x - minX) * k + 10, 18 + Hp - y * k]).concat([[(inner[0][0] - minX) * k + 10, 18 + Hp - inner[0][1] * k]]) }];
+  panel.push(dimV(W + 16, 18, 18 + Hp, cm(Hp)));
+  panel.push(dimH(10, 10 + W, 18 + Hp + 6, cm(W)));
+  parts.push(part(W + 30, Hp + 30, `${title} · A · front and back panels · cut ×2`, panel));
+  // strip: the curve of the outside, measured round the middle of the slab, from the table to the opening on each side
+  const arcLen = (from, to, r) => {
+    let L = 0;
+    let prev = null;
+    for (let i = 0; i <= 120; i++) {
+      const a = from + ((to - from) * i) / 120;
+      const p = [r * Math.cos(a) * sx, r * Math.sin(a) * sy];
+      if (prev) L += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+      prev = p;
+    }
+    return L;
+  };
+  const stripLen = 2 * arcLen(a0, aTop, R - t / 2) * k;
+  const D = fs.D * k;
+  const strips = rectStrips(stripLen, D, `${title} · B · curved strip (goes round the outside, leave a ${cm(fs.top * 2 * k)} gap at the top for the opening)`, `${cm(D)} wide, ${cm(stripLen)} long in total`);
+  parts.push(...strips);
+  // base: between the two panels
+  const bw = 2 * Math.sqrt(Math.max(0.1, (R - t) ** 2 - cut * cut)) * sx * k;
+  const bd = (fs.D - 2 * WRAP_INSET - 2 * t) * k;
+  parts.push(part(bw + 20, bd + 30, `${title} · C · base (sits between the panels)`, [{ t: 'rect', x: 10, y: 14, w: bw, h: bd }, dimH(10, 10 + bw, bd + 20, `${cm(bw)} × ${cm(bd)}`)]));
+  const area = 2 * polyArea(inner) + (stripLen / k) * fs.D + (bw / k) * (bd / k); // cm², finished size
+  return { parts, area, info: { wrap: { stripLen, D, n: strips.n }, check: { height: (R + cut) * sy * k, width: 2 * R * sx * k } } };
 }
 
 // Grams of clay: area × slab thickness × density, plus 20% for offcuts.
