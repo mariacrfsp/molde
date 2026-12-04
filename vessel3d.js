@@ -22,11 +22,12 @@ export const LOOKS = {
 
 function buildFlat(form) {
   const s = flatShape(form);
-  const outline = fullOutline(s.pts);
+  if (s.wrap) return buildWrap(s);
+  const outline = s.outline;
   const shape = new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)));
   for (const hole of s.holes) {
     const h = new THREE.Path();
-    h.absarc(hole.x, hole.y, hole.r, 0, Math.PI * 2, true);
+    h.absellipse(hole.x, hole.y, hole.r, hole.ry || hole.r, 0, Math.PI * 2, true);
     shape.holes.push(h);
   }
   // the rounded edge is cut inside the outline, so the 3D has exactly the measures of the pattern
@@ -48,10 +49,50 @@ function buildFlat(form) {
   const md = Math.max(0.5, s.D - SLAB * 2);
   const slot = new THREE.Mesh(new THREE.PlaneGeometry(mw, md), new THREE.MeshBasicMaterial({ color: 0x15110e }));
   slot.rotation.x = -Math.PI / 2;
-  slot.position.y = s.H + 0.012;
+  slot.position.set(s.mouthX || 0, s.H + 0.012, 0);
   slot.userData.keep = true;
   slot.userData.mouth = true;
   return { body: [geo], extra: [slot], H: s.H };
+}
+
+// The moon vase: a curved strip round the outside of the panels at the top,
+// the panels set 8 mm in, standing on the table, and the base between them.
+function buildWrap(s) {
+  const { R, cut, sx, sy } = s.wrap;
+  const t = SLAB;
+  const inset = 0.8;
+  const a0 = Math.asin(-cut / R);
+  const arc = (r, n = 90) => {
+    const out = [];
+    for (let i = 0; i <= n; i++) {
+      const a = a0 + ((Math.PI - 2 * a0) * i) / n;
+      out.push(new THREE.Vector2(r * Math.cos(a) * sx, Math.max(0, (r * Math.sin(a) + cut) * sy)));
+    }
+    return out;
+  };
+  const outer = arc(R);
+  const inner = arc(R - t);
+  const band = new THREE.Shape(outer);
+  band.holes.push(new THREE.Path(inner.slice().reverse()));
+  const bandGeo = new THREE.ExtrudeGeometry(band, { depth: s.D, bevelEnabled: false, curveSegments: 90 });
+  bandGeo.translate(0, 0, -s.D / 2);
+  const body = [bandGeo];
+  for (const side of [-1, 1]) {
+    const p = new THREE.ExtrudeGeometry(new THREE.Shape(inner), { depth: t, bevelEnabled: false, curveSegments: 90 });
+    p.translate(0, 0, side > 0 ? s.D / 2 - inset - t : -s.D / 2 + inset);
+    body.push(p);
+  }
+  const bw = 2 * Math.sqrt(Math.max(0.1, (R - t) ** 2 - cut * cut)) * sx;
+  const base = new THREE.BoxGeometry(bw, t, Math.max(0.5, s.D - 2 * inset - 2 * t));
+  base.translate(0, t / 2, 0);
+  body.push(base);
+  const H = (R + cut) * sy;
+  const slot = new THREE.Mesh(new THREE.PlaneGeometry(s.top * 2, Math.max(0.5, s.D - 2 * inset - 2 * t)), new THREE.MeshBasicMaterial({ color: 0x15110e }));
+  slot.rotation.x = -Math.PI / 2;
+  slot.position.y = H + 0.02;
+  slot.userData.keep = true;
+  slot.userData.mouth = true;
+  return { body, extra: [slot], H };
 }
 
 // One lathe per straight piece of the section, so corners stay crisp.
@@ -94,8 +135,38 @@ function buildRound(form) {
   const body = latheSegments(section);
 
   const extra = [];
+  // a spout: the rim rises a little at the front
+  if (form.spout) {
+    for (const g of body) {
+      const pos = g.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        if (pos.getY(i) > H - 0.01) pos.setY(i, pos.getY(i) + form.spout * form.adj.h * Math.pow(Math.max(0, Math.cos(Math.atan2(pos.getZ(i), pos.getX(i)))), 6));
+      }
+      g.computeVertexNormals();
+    }
+  }
   const hs = handleSpec(form);
-  if (hs) {
+  if (hs && hs.strap) {
+    const curve = new THREE.CatmullRomCurve3(hs.strap.map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const tube = new THREE.TubeGeometry(curve, 48, 0.32, 14, false);
+    tube.scale(1, 1, 2.4);
+    body.push(tube);
+  } else if (hs && hs.tab) {
+    const { len, w, hole, y, r } = hs.tab;
+    const sh = new THREE.Shape();
+    sh.moveTo(-0.6, -w / 2);
+    sh.lineTo(len - w / 2, -w / 2);
+    sh.absarc(len - w / 2, 0, w / 2, -Math.PI / 2, Math.PI / 2, false);
+    sh.lineTo(-0.6, w / 2);
+    sh.lineTo(-0.6, -w / 2);
+    const hp = new THREE.Path();
+    hp.absarc(len - w / 2, 0, hole, 0, Math.PI * 2, true);
+    sh.holes.push(hp);
+    const tab = new THREE.ExtrudeGeometry(sh, { depth: SLAB, bevelEnabled: false, curveSegments: 32 });
+    tab.rotateX(-Math.PI / 2);
+    tab.translate(r - 0.1, y - SLAB / 2, 0);
+    body.push(tab);
+  } else if (hs) {
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(hs.rTop - 0.2, hs.yTop, 0),
       new THREE.Vector3(hs.rTop + hs.out * 0.75, hs.yTop + 0.3, 0),
