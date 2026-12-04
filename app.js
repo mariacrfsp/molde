@@ -209,6 +209,7 @@ function newForms(n) {
 }
 
 let publicCache = null;
+let ready = Promise.resolve(); // accounts: set at the start, the home page does not wait for it
 
 async function viewHome(seq) {
   if (!session) session = { forms: newForms(FIRST_BATCH), startedAt: Date.now() };
@@ -226,9 +227,8 @@ async function viewHome(seq) {
   const grid = new GridView();
   onLeave(() => grid.dispose());
   const $grid = $view.querySelector('#grid');
-  if (!publicCache) publicCache = await store.publicPieces();
-  if (stale(seq)) return;
-  const shared = publicCache;
+  // the pieces appear at once; pieces made by people join them when they arrive
+  let shared = publicCache || [];
   let sharedUsed = 0;
   let count = 0;
 
@@ -239,7 +239,7 @@ async function viewHome(seq) {
       const lv = p.form ? difficulty(p.form) : p.difficulty || 0;
       return `<a class="cell" href="#/p/${p.id}" data-n="${n}">${photo ? `<div class="cell-photo"><img src="${esc(photo)}" alt="" loading="lazy"></div>` : '<div class="cell-3d"></div>'}<div class="cell-info"><span>${esc(p.title || 'Untitled')}${p.maker ? ` · <em>${esc(p.maker)}</em>` : ''}</span>${dots(lv)}</div></a>`;
     }
-    return `<a class="cell" href="#/piece/${item.k}" data-n="${n}"><div class="cell-3d"></div><div class="cell-info"><span>${esc(formName(item.form))}</span>${dots(difficulty(item.form))}</div></a>`;
+    return `<a class="cell" href="#/piece/${item.k}" data-n="${n}" data-k="${item.k}"><div class="cell-3d"></div><div class="cell-info"><span>${esc(formName(item.form))}</span>${dots(difficulty(item.form))}</div></a>`;
   }
 
   function addCells(forms, offset) {
@@ -259,6 +259,27 @@ async function viewHome(seq) {
     count += items.length;
   }
   addCells(session.forms, 0);
+
+  if (!publicCache) {
+    ready
+      .then(() => store.publicPieces())
+      .then((list) => {
+        publicCache = list;
+        if (stale(seq) || !list.length) return;
+        shared = list;
+        // put them in the grid already shown: one after every few generated pieces
+        for (let k = PUBLIC_EVERY - 1; sharedUsed < shared.length; k += PUBLIC_EVERY) {
+          const anchor = $grid.querySelector(`.cell[data-k="${k}"]`);
+          if (!anchor) break;
+          const n = count++;
+          anchor.insertAdjacentHTML('afterend', cellFor({ shared: shared[sharedUsed] }, n));
+          const el = $grid.querySelector(`.cell[data-n="${n}"] .cell-3d`);
+          if (el && shared[sharedUsed].form) grid.add(el, shared[sharedUsed].form, n);
+          sharedUsed++;
+        }
+      })
+      .catch((e) => console.warn(e));
+  }
 
   // more pieces appear as you scroll: the machine never runs out
   const io = new IntersectionObserver((entries) => {
@@ -1111,7 +1132,12 @@ if (FAST) document.body.classList.add('fast');
 window.addEventListener('hashchange', route);
 // Opening or refreshing the site always starts at the beginning.
 if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname + location.search);
-store
-  .init()
-  .catch((e) => console.error('Accounts are not available:', e))
-  .finally(() => route());
+ready = store.init().catch((e) => console.error('Accounts are not available:', e));
+// show the pieces at once, without waiting for the account
+route();
+ready.then(async () => {
+  updateTopbar();
+  await refreshMine();
+  // signed in with a piece being made, or on another page: show it now
+  if (activePiece() || (location.hash && location.hash !== '#/')) route();
+});
