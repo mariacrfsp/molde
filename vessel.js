@@ -137,6 +137,11 @@ export function makeForm(type, seed) {
   else if (DESIGNS[type]) Object.assign(form, DESIGNS[type](rnd));
   else Object.assign(form, makeRound(type, rnd));
   form.finish = makeFinish(rnd);
+  // a piece too big for the A4 pattern sheets starts a little smaller
+  while (!fitsSheet(form) && form.adj.h > ADJ_LIMITS[0] + 1e-6) {
+    form.adj.h = Math.round((form.adj.h - 0.05) * 100) / 100;
+    form.adj.w = Math.max(ADJ_LIMITS[0], Math.round((form.adj.w - 0.05) * 100) / 100);
+  }
   return form;
 }
 
@@ -748,8 +753,10 @@ export function scaleFor(clay) {
   return 1 + CLAYS[clay].shrink;
 }
 
-const MAX_W = 165; // fits an A4 page with margins
-const MAX_STRIP = 160;
+// Every paper piece fits on one A4 sheet (the drawing, without its margins), upright or turned.
+const FIT_W = 174;
+const FIT_H = 232;
+const fitsA4 = (w, h) => (w <= FIT_W && h <= FIT_H ? 'up' : h <= FIT_W && w <= FIT_H ? 'turn' : null);
 
 // A pattern part is a box (w × h, in mm) with shapes inside, drawn later into the PDF.
 // Cut lines are red; the caption sits at the top of the box.
@@ -757,18 +764,51 @@ function part(w, h, caption, shapes) {
   return { w, h, caption, shapes };
 }
 
-// A long strip is cut in n equal parts: drawn once, with "cut ×n", to save paper.
-function rectStrips(len, wid, label, note, maxLen = MAX_STRIP, times = 1) {
-  const n = Math.max(1, Math.ceil(len / maxLen));
-  const l = len / n + (n > 1 ? 10 : 0); // 10 mm overlap to join the parts
-  const cut = n * times;
-  const out = [
-    part(l + 20, wid + 30, `${label}${cut > 1 ? ` · cut ×${cut}` : ''}${n > 1 ? ` (${n} parts, join end to end)` : ''}${note ? ' · ' + note : ''}`, [
+// Turns a part a quarter turn, so a long piece can lie along the length of the sheet.
+function turnPart(pt) {
+  const H = pt.h;
+  const m = ([x, y]) => [H - y + 4, x + 4];
+  const shapes = pt.shapes.map((q) => {
+    if (q.t === 'path') return { ...q, pts: q.pts.map(m) };
+    if (q.t === 'rect') { const [x, y] = m([q.x, q.y + q.h]); return { ...q, x, y, w: q.h, h: q.w }; }
+    if (q.t === 'circle' || q.t === 'cross') { const [cx, cy] = m([q.cx, q.cy]); return { ...q, cx, cy }; }
+    if (q.t === 'dim' || q.t === 'dash') { const [x1, y1] = m([q.x1, q.y1]); const [x2, y2] = m([q.x2, q.y2]); return { ...q, x1, y1, x2, y2 }; }
+    if (q.t === 'label') { const [x, y] = m([q.x, q.y]); return { ...q, x, y }; }
+    return q;
+  });
+  return { ...pt, w: pt.h + 8, h: pt.w + 8, shapes, turned: true };
+}
+
+// Turns a part when it only fits on the sheet that way.
+function fitPart(pt) {
+  return !pt.turned && fitsA4(pt.w - 20, pt.h - 30) === 'turn' ? turnPart(pt) : pt;
+}
+
+// True when every paper piece fits on one A4 sheet (kiln clay is the bigger one).
+export function fitsSheet(form, clay = 'kiln') {
+  return pattern(form, clay).parts.every((q) => fitsA4(q.w - 20, q.h - 30));
+}
+
+// A strip longer than a sheet is printed on a few sheets: the papers are taped end to end,
+// and the clay is cut in one piece.
+function rectStrips(len, wid, label, note, times = 1) {
+  let n = 1;
+  while (!fitsA4(len / n, wid) && n < 40) n++;
+  const l = len / n;
+  const out = [];
+  for (let j = 0; j < n; j++) {
+    const shapes = [
       { t: 'rect', x: 10, y: 14, w: l, h: wid },
-      { t: 'dim', x1: 10, y1: wid + 20, x2: 10 + l, y2: wid + 20, text: `${(l / 10).toFixed(1)} cm` },
-    ]),
-  ];
-  out.n = n;
+      { t: 'dim', x1: 10, y1: wid + 20, x2: 10 + l, y2: wid + 20, text: n > 1 ? `${(l / 10).toFixed(1)} cm (of ${(len / 10).toFixed(1)} cm)` : `${(l / 10).toFixed(1)} cm` },
+    ];
+    if (j > 0) shapes.push({ t: 'label', x: 12, y: 14 + wid / 2 + 2, text: `tape to ${j}`, size: 6 });
+    if (j < n - 1) shapes.push({ t: 'label', x: 8 + l, y: 14 + wid / 2 + 2, text: `tape to ${j + 2}`, size: 6, align: 'right' });
+    let pt = part(l + 20, wid + 30, `${label}${n > 1 ? ` · paper ${j + 1} of ${n}` : ''}${times > 1 ? ` · cut ×${times}` : ''}${n > 1 && j === 0 ? ' · tape the papers end to end, then cut the clay in one piece' : ''}${note && j === 0 ? ' · ' + note : ''}`, shapes);
+    if (fitsA4(l, wid) === 'turn') pt = turnPart(pt);
+    out.push(pt);
+  }
+  out.n = 1;
+  out.lay = n;
   return out;
 }
 
@@ -804,6 +844,11 @@ const dimV = (x, y1, y2, text) => ({ t: 'dim', x1: x, y1, x2: x, y2, text });
 // Returns { parts, area (cm², finished size), info } — parts are real size in mm, already enlarged.
 // The slab thickness is taken into account, so the built piece has the measures shown on the site.
 export function pattern(form, clay, title = '') {
+  const r = patternRaw(form, clay, title);
+  r.parts = r.parts.map(fitPart);
+  return r;
+}
+function patternRaw(form, clay, title = '') {
   const s = scaleFor(clay);
   const k = s * 10; // cm finished -> mm built
   const t = SLAB; // cm
@@ -848,7 +893,7 @@ export function pattern(form, clay, title = '') {
     const stripLen = fs.stripLen * k;
     const strips = rectStrips(stripLen, stripW, `${title} · B · side strip`, `${cm(stripW)} wide, ${cm(stripLen)} long in total`);
     parts.push(...strips);
-    info.strip = { len: stripLen, wid: stripW, n: strips.n };
+    info.strip = { len: stripLen, wid: stripW, n: 1, lay: strips.lay };
     // holes of the same size share one drawing
     const sizes = [];
     for (const h of fs.holes) {
@@ -861,7 +906,7 @@ export function pattern(form, clay, title = '') {
     }
     sizes.forEach((x, i) => {
       const many = sizes.length > 1 ? ` ${i + 1}` : '';
-      parts.push(...rectStrips(x.c, stripW, `${title} · C${many} · hole strip`, `${cm(x.c)} long, lines the hole`, MAX_STRIP, x.times));
+      parts.push(...rectStrips(x.c, stripW, `${title} · C${many} · hole strip`, `${cm(x.c)} long, lines the hole`, x.times));
       info.holeStrip = x.c;
     });
     const holeArea = fs.holes.reduce((sum, h) => sum + Math.PI * h.r * (h.ry || h.r), 0);
@@ -879,11 +924,11 @@ export function pattern(form, clay, title = '') {
     parts.push(part(rbm * 2 + 20, rbm * 2 + 30, `${title} · base`, [{ t: 'circle', cx: rbm + 10, cy: rbm + 14, r: rbm }, { t: 'cross', cx: rbm + 10, cy: rbm + 14 }, dimH(10, 10 + 2 * rbm, 2 * rbm + 20, `Ø ${cm(2 * rbm)}`)]));
     // the wall stands on the base: one slab lower. Its length goes round the middle of the slab.
     const C = 2 * Math.PI * (rp.r - t / 2) * k;
-    const n = Math.max(1, Math.ceil(C / MAX_STRIP));
     const maxH = (rp.h + rp.amp - t) * k;
-    // when the waves repeat once per part, all parts are the same: draw one
-    const same = n > 1 && rp.waves % n === 0;
-    for (let j = 0; j < (same ? 1 : n); j++) {
+    // as few parts as possible, each on one sheet
+    let n = 1;
+    while (!fitsA4(C / n + 30, maxH + 20) && n < 40) n++;
+    for (let j = 0; j < n; j++) {
       const L = C / n;
       const x0 = j * L;
       const pts = [[10, 14 + maxH]];
@@ -894,10 +939,10 @@ export function pattern(form, clay, title = '') {
       }
       pts.push([10 + L, 14 + maxH]);
       const shapes = [{ t: 'path', pts }, dimH(10, 10 + L, maxH + 20, cm(L)), dimV(L + 16, 14, 14 + maxH, `${cm(maxH)} max`)];
-      parts.push(part(L + 30, maxH + 30, `${title} · wall${same ? ` · cut ×${n} (join end to end)` : n > 1 ? ` · part ${j + 1} of ${n} (join end to end)` : ''} · wavy edge = top`, shapes));
+      parts.push(fitPart(part(L + 30, maxH + 30, `${title} · wall${n > 1 ? ` · paper ${j + 1} of ${n}${j === 0 ? ' · tape the papers end to end, then cut the clay in one piece' : ''}` : ''} · wavy edge = top`, shapes)));
     }
     area = Math.PI * rp.r ** 2 + 2 * Math.PI * rp.r * (rp.h + rp.amp / 2);
-    info.pieces = [{ kind: 'ripple', parts: n }];
+    info.pieces = [{ kind: 'ripple', parts: 1, lay: n }];
     info.check = { height: maxH + t * k, width: rp.r * 2 * k };
     return { parts, area, info };
   }
@@ -947,7 +992,7 @@ export function pattern(form, clay, title = '') {
       const C = 2 * Math.PI * ((ma + mb) / 2);
       const strips = rectStrips(C, slant, label, `${cm(C)} round, ${cm(slant)} high`);
       parts.push(...strips);
-      info.pieces.push({ kind: 'tube', n: wall, parts: strips.n, height: slant });
+      info.pieces.push({ kind: 'tube', n: wall, parts: 1, lay: strips.lay, height: slant });
       continue;
     }
     const a = Math.min(ma, mb);
@@ -955,16 +1000,13 @@ export function pattern(form, clay, title = '') {
     const La = (a * slant) / (b - a);
     const Lb = La + slant;
     const theta = (2 * Math.PI * b) / Lb;
-    let n = Math.max(1, Math.ceil(theta / 1.2));
-    while (2 * Lb * Math.sin(Math.min(Math.PI, theta / n) / 2) > MAX_W || Lb - La * Math.cos(theta / n / 2) > 250) n++;
-    const phi = theta / n;
     const widerTop = mb > ma;
-    info.pieces.push({ kind: 'cone', n: wall, parts: n, height: slant, widerTop });
-    {
+    // a ring segment of angle phi, the long curve at the top or at the bottom
+    const sector = (phi) => {
       const arc = (Rr) => {
         const out = [];
-        for (let q = 0; q <= 32; q++) {
-          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 32;
+        for (let q = 0; q <= 48; q++) {
+          const ang = -Math.PI / 2 - phi / 2 + (phi * q) / 48;
           out.push([Rr * Math.cos(ang), Rr * Math.sin(ang)]);
         }
         return out;
@@ -975,8 +1017,19 @@ export function pattern(form, clay, title = '') {
       const minY = Math.min(...all.map((q) => q[1]));
       const w = Math.max(...all.map((q) => q[0])) - minX;
       const hh = Math.max(...all.map((q) => q[1])) - minY;
-      const pts = all.map(([x, y]) => [x - minX + 10, y - minY + 14]);
-      parts.push(part(w + 20, hh + 30, `${label}${n > 1 ? ` · cut ×${n} (join side by side)` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'} · ${cm(slant)} high`, [{ t: 'path', pts }]));
+      return { pts: all.map(([x, y]) => [x - minX + 10, y - minY + 14]), w, h: hh };
+    };
+    // the whole wall in one piece if it fits on a sheet, otherwise as few equal pieces as possible
+    let n = 1;
+    let sec = sector(theta);
+    while (!fitsA4(sec.w, sec.h) && n < 40) {
+      n++;
+      sec = sector(theta / n);
+    }
+    info.pieces.push({ kind: 'cone', n: wall, parts: 1, lay: n, height: slant, widerTop });
+    for (let j = 0; j < n; j++) {
+      const cap = `${label}${n > 1 ? ` · paper ${j + 1} of ${n}${j === 0 ? ' · tape the papers side by side, straight edges together, then cut the clay in one piece' : ''}` : ''} · ${widerTop ? 'long curve = top' : 'long curve = bottom'} · ${cm(slant)} high`;
+      parts.push(fitPart(part(sec.w + 20, sec.h + 30, cap, [{ t: 'path', pts: sec.pts }])));
     }
   }
 
@@ -1055,7 +1108,7 @@ function wrapPattern(form, clay, title, k, t) {
   const bd = (fs.D - 2 * WRAP_INSET - 2 * t) * k;
   parts.push(part(bw + 20, bd + 30, `${title} · C · base (sits between the panels)`, [{ t: 'rect', x: 10, y: 14, w: bw, h: bd }, dimH(10, 10 + bw, bd + 20, `${cm(bw)} × ${cm(bd)}`)]));
   const area = 2 * polyArea(inner) + (stripLen / k) * fs.D + (bw / k) * (bd / k); // cm², finished size
-  return { parts, area, info: { wrap: { stripLen, D, n: strips.n }, check: { height: (R + cut) * sy * k, width: 2 * R * sx * k } } };
+  return { parts, area, info: { wrap: { stripLen, D, n: 1, lay: strips.lay }, check: { height: (R + cut) * sy * k, width: 2 * R * sx * k } } };
 }
 
 // Grams of clay: area × slab thickness × density, plus 20% for offcuts.
