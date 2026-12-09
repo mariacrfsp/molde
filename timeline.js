@@ -116,7 +116,7 @@ export function buildInstructions(form, clay, info, grams) {
         title: 'Cut',
         steps: [
           'Cut the two panels A with the paper pattern, the knife held straight up. They are a little smaller than the finished piece: the curved strip goes round them.',
-          `Cut the curved strip B: ${Math.round(info.wrap.D)} mm wide${info.wrap.n > 1 ? `, in ${info.wrap.n} parts that join end to end` : ''}.`,
+          `Cut the curved strip B in one piece: ${Math.round(info.wrap.D)} mm wide and ${Math.round(info.wrap.stripLen)} mm long${info.wrap.lay > 1 ? `. Tape its ${info.wrap.lay} papers end to end first` : ''}.`,
           'Cut the base C.',
           'Let everything firm up for 20 to 30 minutes, so the panels stand up on their own.',
         ],
@@ -126,7 +126,6 @@ export function buildInstructions(form, clay, info, grams) {
         steps: [
           'Stand the two panels on the board, facing each other, with the base C between them. The panels stand on the board too: the base fits inside, level with their bottom edges. Score, slip and press the joins.',
           'Score and slip the curved edges of both panels. Wrap the strip B round the curve, on the outside of the panels, from the board on one side, over the top, to the board on the other side. Leave the strip standing out about 8 mm past each panel: the panels sit inside it.',
-          'Where the strip parts meet, cut the ends at an angle, score, slip and press them together.',
           'Leave the opening at the top free: do not close the strip over it.',
           'Smooth every join from the inside through the opening as far as you can reach, and from the outside with a wooden tool. Cover it loosely with plastic.',
         ],
@@ -140,7 +139,7 @@ export function buildInstructions(form, clay, info, grams) {
       steps: [
         'Lay piece A on a slab and cut round it with the knife held straight up. Cut it twice: one is the front, one is the back.',
         ...(form.hole ? ['Cut the round hole in both panels, in the same place. Turn the knife slowly round the paper circle.'] : []),
-        `Cut the side strip B: ${Math.round(info.strip.wid)} mm wide${info.strip.n > 1 ? `, in ${info.strip.n} parts. The parts overlap 10 mm: join them end to end when you build` : ''}.`,
+        `Cut the side strip B in one piece: ${Math.round(info.strip.wid)} mm wide and ${Math.round(info.strip.len)} mm long${info.strip.lay > 1 ? `. Tape its ${info.strip.lay} papers end to end first` : ''}.`,
         ...(form.hole ? ['Cut the hole strip C. It lines the inside of the hole.'] : []),
         'Keep the cut pieces under plastic while you work, so they do not dry out.',
       ],
@@ -164,13 +163,14 @@ export function buildInstructions(form, clay, info, grams) {
 
   if (form.type === 'ripple') {
     const n = info.pieces?.[0]?.parts || 1;
+    const lay = info.pieces?.[0]?.lay || 1;
     return [
       prep,
       {
         title: 'Cut',
         steps: [
           'Cut the round base with the paper circle, the knife held straight up.',
-          `Cut the wall: a long strip with a wavy top edge${n > 1 ? `, in ${n} parts that join end to end` : ''}. Follow the wave slowly with the tip of the knife.`,
+          `Cut the wall: a long strip with a wavy top edge${n > 1 ? `, in ${n} parts that join end to end` : lay > 1 ? `, in one piece. Tape its ${lay} papers end to end first, so the waves follow on` : ''}. Follow the wave slowly with the tip of the knife.`,
           'Let the wall firm up until it bends without cracking but does not sag.',
         ],
       },
@@ -192,9 +192,9 @@ export function buildInstructions(form, clay, info, grams) {
     if (w.kind === 'ring') {
       wallSteps.push(`Ring ${w.n}: score and slip the top edge of the wall below and the ${w.inward ? 'outer' : 'inner'} edge of the ring. Lay the ring on top and press it down, then smooth the join.`);
     } else if (w.kind === 'tube') {
-      wallSteps.push(`Wall ${w.n}: wrap it into a tube${w.parts > 1 ? ` (it comes in ${w.parts} parts: join them first)` : ''}. Cut the two short ends at an angle, score and slip them, and press them together. Stand the tube on the part below it, on a scored and slipped edge.`);
+      wallSteps.push(`Wall ${w.n}: cut it in one piece${w.lay > 1 ? ` (tape its ${w.lay} papers end to end first)` : ''} and wrap it into a tube. Cut the two short ends at an angle, score and slip them, and press them together. Stand the tube on the part below it, on a scored and slipped edge.`);
     } else {
-      wallSteps.push(`Wall ${w.n}: it is a cone${w.parts > 1 ? ` in ${w.parts} parts: join the parts side by side first` : ''}. The ${w.widerTop ? 'long curve goes at the top' : 'long curve goes at the bottom'}. Roll it into a cone, cut the joining edges at an angle, score, slip and press them together. Then stand it on the part below it.`);
+      wallSteps.push(`Wall ${w.n}: it is a cone, cut in one piece${w.lay > 1 ? ` (tape its ${w.lay} papers side by side first, straight edges together)` : ''}. The ${w.widerTop ? 'long curve goes at the top' : 'long curve goes at the bottom'}. Roll it into a cone, cut the joining edges at an angle, score, slip and press them together. Then stand it on the part below it.`);
     }
   }
   const cut = {
