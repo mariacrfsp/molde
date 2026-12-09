@@ -95,7 +95,8 @@ function ensureSpace(doc, y, need, headLeft) {
 // Draws one pattern part with its top-left corner at (x, y).
 // A tile is a piece of a part too big for one sheet: only its window is drawn.
 function drawPart(doc, part, x, y) {
-  text(doc, part.caption, x + 10, y + 4.5, { size: 7 });
+  text(doc, part.caption, x + 10, y + 3, { size: 7, maxW: part.capW });
+  y += part.dy || 0;
   if (part.tile) {
     const tl = part.tile;
     doc.saveGraphicsState();
@@ -226,8 +227,17 @@ function tile(part) {
 }
 
 // Shelf packing of the parts on A4 pages.
-function layoutParts(parts) {
-  parts = parts.flatMap(tile);
+function layoutParts(doc, parts) {
+  // the caption wraps inside its part; the drawing moves down to make room
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  parts = parts.flatMap(tile).map((p) => {
+    const w = Math.max(p.w, 90);
+    const capW = w - 14;
+    const lines = doc.splitTextToSize(clean(p.caption), capW).length;
+    const dy = Math.max(0, lines - 1) * 7 * 0.3528 * 1.25;
+    return { ...p, w, h: p.h + dy, capW, dy };
+  });
   const W = SHEET_W;
   const top = 16;
   const bottom = A4.h - 5;
@@ -309,7 +319,7 @@ export async function patternPDF(data) {
   }
 
   // pattern pages
-  const pages = layoutParts(data.parts);
+  const pages = layoutParts(doc, data.parts);
   pages.forEach((items, i) => {
     doc.addPage();
     header(doc, `${head} · pattern ${i + 1} of ${pages.length}`);
