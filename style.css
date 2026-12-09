@@ -225,3 +225,39 @@ body.fast .topbar::after { content: 'test mode · 1 hour = 1 second'; position: 
   .detail-view, .making-view { height: 52vh; }
   .detail-panel, .making-panel { border-left: 0; border-top: 1px solid var(--line); }
 }
+
+/* ---------- all the text in black ---------- */
+:root { --muted: #111; }
+.cell-info { color: var(--ink); }
+
+/* ---------- draw your own ---------- */
+.cell-draw .plus { font-size: 14px; line-height: 1; }
+.seg.wide { display: flex; margin: 6px 0 8px; }
+.seg.wide button { flex: 1; }
+.draw-pad { display: block; background: #fafaf8; border: 1px solid var(--line); border-radius: 10px; touch-action: none; margin: 6px 0; user-select: none; }
+.draw-pad .pad-line { cursor: copy; }
+.draw-pad .pad-pt { fill: #111; cursor: grab; }
+.draw-pad .pad-pt:active { cursor: grabbing; }
+.pattern-preview { display: flex; flex-wrap: wrap; gap: 10px 14px; margin: 6px 0 16px; }
+.pattern-preview figure { margin: 0; width: 96px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.pattern-preview figcaption { font-size: 10px; line-height: 1.3; }
+
+/* ---------- the receipt ---------- */
+.receipt { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; background: #fff; border: 1px solid #ddd; padding: 16px 18px 14px; margin: 14px 0 16px; box-shadow: 0 8px 20px -14px rgba(0, 0, 0, 0.35); }
+.receipt hr { border: 0; border-top: 1px dashed #999; margin: 8px 0; }
+.rc-head { text-align: center; font-weight: 700; letter-spacing: 0.1em; }
+.rc-head span { font-weight: 400; letter-spacing: 0; }
+.rc-row { display: flex; justify-content: space-between; gap: 12px; }
+.rc-row span:last-child { text-align: right; }
+.rc-foot { text-align: center; }
+
+/* ---------- the photos of a finished piece ---------- */
+.done-photos { padding: 24px 32px 60px; border-top: 1px solid var(--line); }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin-top: 10px; }
+.photo-grid figure { margin: 0; }
+.photo-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; display: block; }
+.photo-grid figcaption { font-size: 13px; margin-top: 6px; }
+.photo-grid textarea { width: 100%; margin-top: 6px; font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; resize: vertical; background: transparent; box-sizing: border-box; }
+.photo-add { aspect-ratio: 1; border: 1px dashed #111; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; }
+.photo-add:hover { background: #fafaf8; }
+@media (max-width: 900px) { .done-photos { padding: 20px 16px 40px; } }
