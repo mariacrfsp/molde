@@ -31,6 +31,9 @@ export const KINDS = {
   ringcup: { label: 'Ring cup', family: 'round', handle: true },
   spout: { label: 'Spout jug', family: 'round', handle: true },
   longneck: { label: 'Long-neck bottle', family: 'round', handle: true },
+  // drawn by the person in the editor
+  drawn: { label: 'Drawn', family: 'round' },
+  drawnflat: { label: 'Drawn', family: 'flat' },
 };
 
 // How often each kind appears on the home page.
@@ -51,11 +54,8 @@ export const CLAYS = {
 export const SLAB = 0.7; // slab thickness, cm
 export const ADJ_LIMITS = [0.8, 1.2];
 
-// Glossy ceramic colours.
-export const COLORS = [
-  0x8fb0d6, 0xd9b62a, 0xb8643f, 0x8e2f2f, 0xefe6d4, 0xa9c4b0, 0x2b2b2b, 0x2f4e8c, 0xe4b3ad, 0x7d8b5a,
-  0xf4f2ec, 0x9a9a96, 0xd0743c, 0xb7a6cf, 0x3f6f6a, 0xe9d36b, 0x5d7fa8, 0xc9b79c,
-];
+// Vivid glaze colours, one per piece (the riso inks).
+export const COLORS = [0x0078bf, 0xff48b0, 0x00a95c, 0xff6c2f, 0x765ba7, 0xf15060, 0x00838a, 0xffb511, 0x3255a4, 0xff7477];
 export const RAW_CLAY = 0xcfa98a;
 
 /* ---------- random ---------- */
@@ -99,24 +99,35 @@ export function randomKind() {
   return lastKind;
 }
 
+// The pieces have no names, only numbers.
 export function formName(form) {
-  return `${KINDS[form.type].label} No. ${form.seed}`;
+  return `No. ${form.seed}`;
 }
 
+// One glaze colour for the whole piece.
 function makeFinish(rnd) {
   const color = COLORS[Math.floor(rnd() * COLORS.length)];
-  const x = rnd();
-  let kind = 'single';
-  let b = color;
-  if (x < 0.18) {
-    kind = 'dip'; // two glazes, a straight dipping line
-    do b = COLORS[Math.floor(rnd() * COLORS.length)];
-    while (b === color);
-  } else if (x < 0.32) {
-    kind = 'foot'; // the bottom is left as bare clay
-    b = RAW_CLAY;
+  return { kind: 'single', a: color, b: color };
+}
+
+// A piece drawn by the person. pts: the right half, [[x, y], ...] in cm, from the bottom (y = 0) to the opening.
+// round: the half profile turns around the axis. flat: the half outline is mirrored, with a depth.
+export function drawnForm(shape, pts, depth, seed = newSeed()) {
+  const rnd = rng(seed);
+  const P = pts.map(([x, y]) => [Math.max(0.6, r1(x)), Math.max(0, r1(y))]);
+  P[0][1] = 0;
+  const H = P[P.length - 1][1];
+  const form = { type: shape === 'flat' ? 'drawnflat' : 'drawn', seed, adj: { h: 1, w: 1, open: 1, hole: 1, d: 1 }, pts: P };
+  if (shape === 'flat') {
+    // from the right end of the opening, down the right side, across the base, up the left side
+    const right = P.slice().reverse();
+    const left = P.map(([x, y]) => [-x, y]);
+    Object.assign(form, { side: [...right, ...left], mouth: [-P[P.length - 1][0], P[P.length - 1][0]], H, neckY: H * 0.8, D: depth, segs: null });
+  } else {
+    form.prof = P;
   }
-  return { kind, a: color, b, line: lerp(0.25, 0.5, rnd()), satin: rnd() < 0.2 };
+  form.finish = makeFinish(rnd);
+  return form;
 }
 
 export function makeForm(type, seed) {
@@ -713,7 +724,9 @@ export function measures(form) {
 export function difficulty(form) {
   let d;
   const designed = { wave: 3, moon: 2, amphora: 4, ripple: 2, soft: 3, halfmoon: 3, circles: 3, wavy: 3, cutout: 4, tallwave: 3, eared: 4, ringvase: 4, ringcup: 3, spout: 4, longneck: 5 };
-  if (form.type in designed) {
+  if (form.type === 'drawn' || form.type === 'drawnflat') {
+    d = (form.type === 'drawnflat' ? 3 : 2) + (form.pts.length > 5 ? 1 : 0) + (form.pts.length > 7 ? 1 : 0);
+  } else if (form.type in designed) {
     d = designed[form.type] + (form.type === 'soft' && form.hole ? 1 : 0);
   } else if (form.type === 'flat') {
     d = 2;
