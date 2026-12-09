@@ -1,7 +1,7 @@
 // Molde: fast to choose, slow to exist.
 
 import * as store from './store.js';
-import { KINDS, CLAYS, ADJ_LIMITS, makeForm, newSeed, randomKind, formName, measures, difficulty, pattern, clayGrams, builtHeight } from './vessel.js';
+import { KINDS, CLAYS, ADJ_LIMITS, makeForm, drawnForm, newSeed, randomKind, formName, measures, difficulty, pattern, clayGrams, builtHeight } from './vessel.js';
 import { VesselView, GridView } from './vessel3d.js';
 import { stagesFor, buildInstructions, FAST, hourMs, formatDuration, formatLong } from './timeline.js';
 import { patternPDF, certificatePDF } from './pdf.js';
@@ -10,7 +10,6 @@ const APP_NAME = 'Molde';
 const FIRST_BATCH = 32;
 const MORE_BATCH = 16;
 const MAX_PIECES = 160;
-const PUBLIC_EVERY = 4; // one piece made by someone after every 4 generated ones
 
 const $view = document.getElementById('view');
 document.title = APP_NAME;
@@ -180,21 +179,21 @@ async function route() {
 
   // While a piece is being made, the site shows that piece (the account and other people's pieces stay open).
   const active = activePiece();
-  if (active && !['done', 'me', 'add', 'p', 'archive'].includes(page)) return viewMaking(active.id, seq);
+  if (active && !['done', 'me', 'p', 'archive'].includes(page)) return viewMaking(active.id, seq);
 
   switch (page) {
     case 'piece':
       return viewPiece(Number(arg));
+    case 'draw':
+      return viewDraw();
     case 'done':
-      return viewMaking(arg, seq);
+      return viewDone(arg, seq);
     case 'p':
       return viewShared(arg, seq);
     case 'archive':
       return viewArchive(seq);
     case 'me':
       return viewAccount(seq);
-    case 'add':
-      return viewUpload(seq);
     default:
       return viewHome(seq);
   }
@@ -208,7 +207,6 @@ function newForms(n) {
   return Array.from({ length: n }, () => makeForm(randomKind(), newSeed()));
 }
 
-let publicCache = null;
 let ready = Promise.resolve(); // accounts: set at the start, the home page does not wait for it
 
 async function viewHome(seq) {
@@ -220,66 +218,28 @@ async function viewHome(seq) {
       <p>Choose a piece. It takes a second.<br><span class="muted">Making it will take days.</span></p>
       <button class="btn" id="random" type="button">Random</button>
     </div>
-    <div class="shelf-grid" id="grid"></div>
+    <div class="shelf-grid" id="grid">
+      <a class="cell cell-draw" href="#/draw" data-n="draw"><div class="cell-3d"></div><div class="cell-info"><span>Draw your own</span><span class="plus">+</span></div></a>
+    </div>
     <div class="sentinel" id="sentinel"></div>
   </section>`;
 
   const grid = new GridView();
   onLeave(() => grid.dispose());
   const $grid = $view.querySelector('#grid');
-  // the pieces appear at once; pieces made by people join them when they arrive
-  let shared = publicCache || [];
-  let sharedUsed = 0;
-  let count = 0;
-
-  function cellFor(item, n) {
-    if (item.shared) {
-      const p = item.shared;
-      const photo = p.source === 'upload' || !p.form ? p.photos?.[0] : null;
-      const lv = p.form ? difficulty(p.form) : p.difficulty || 0;
-      return `<a class="cell" href="#/p/${p.id}" data-n="${n}">${photo ? `<div class="cell-photo"><img src="${esc(photo)}" alt="" loading="lazy"></div>` : '<div class="cell-3d"></div>'}<div class="cell-info"><span>${esc(p.title || 'Untitled')}${p.maker ? ` · <em>${esc(p.maker)}</em>` : ''}</span>${dots(lv)}</div></a>`;
-    }
-    return `<a class="cell" href="#/piece/${item.k}" data-n="${n}" data-k="${item.k}"><div class="cell-3d"></div><div class="cell-info"><span>${esc(formName(item.form))}</span>${dots(difficulty(item.form))}</div></a>`;
-  }
+  grid.add($grid.querySelector('.cell-draw .cell-3d'), 'outline', 0);
 
   function addCells(forms, offset) {
-    const items = [];
+    $grid.insertAdjacentHTML(
+      'beforeend',
+      forms.map((form, i) => `<a class="cell" href="#/piece/${offset + i}" data-n="${offset + i}"><div class="cell-3d"></div><div class="cell-info"><span>${esc(formName(form))}</span>${dots(difficulty(form))}</div></a>`).join('')
+    );
     forms.forEach((form, i) => {
-      items.push({ form, k: offset + i });
-      if ((offset + i + 1) % PUBLIC_EVERY === 0 && sharedUsed < shared.length) items.push({ shared: shared[sharedUsed++] });
+      const el = $grid.querySelector(`.cell[data-n="${offset + i}"] .cell-3d`);
+      if (el) grid.add(el, form, offset + i + 1);
     });
-    const start = count;
-    $grid.insertAdjacentHTML('beforeend', items.map((it, j) => cellFor(it, start + j)).join(''));
-    items.forEach((it, j) => {
-      const el = $grid.querySelector(`.cell[data-n="${start + j}"] .cell-3d`);
-      if (!el) return;
-      const form = it.shared ? it.shared.form : it.form;
-      if (form) grid.add(el, form, start + j);
-    });
-    count += items.length;
   }
   addCells(session.forms, 0);
-
-  if (!publicCache) {
-    ready
-      .then(() => store.publicPieces())
-      .then((list) => {
-        publicCache = list;
-        if (stale(seq) || !list.length) return;
-        shared = list;
-        // put them in the grid already shown: one after every few generated pieces
-        for (let k = PUBLIC_EVERY - 1; sharedUsed < shared.length; k += PUBLIC_EVERY) {
-          const anchor = $grid.querySelector(`.cell[data-k="${k}"]`);
-          if (!anchor) break;
-          const n = count++;
-          anchor.insertAdjacentHTML('afterend', cellFor({ shared: shared[sharedUsed] }, n));
-          const el = $grid.querySelector(`.cell[data-n="${n}"] .cell-3d`);
-          if (el && shared[sharedUsed].form) grid.add(el, shared[sharedUsed].form, n);
-          sharedUsed++;
-        }
-      })
-      .catch((e) => console.warn(e));
-  }
 
   // more pieces appear as you scroll: the machine never runs out
   const io = new IntersectionObserver((entries) => {
@@ -293,19 +253,19 @@ async function viewHome(seq) {
   onLeave(() => io.disconnect());
 
   $view.querySelector('#random').addEventListener('click', () => {
-    const pool = [...session.forms.map((form, k) => ({ form, k })), ...shared.map((s) => ({ shared: s }))];
-    showRandom(pool[Math.floor(Math.random() * pool.length)]);
+    const k = Math.floor(Math.random() * session.forms.length);
+    showRandom({ form: session.forms[k], k });
   });
 }
 
 // One piece, big, turning. Click it to open it; click outside to go back.
 function showRandom(item) {
   const root = document.getElementById('modal-root');
-  const p = item.shared;
-  const href = p ? `#/p/${p.id}` : `#/piece/${item.k}`;
-  const form = p ? p.form : item.form;
-  const photo = p && (p.source === 'upload' || !p.form) ? p.photos?.[0] : null;
-  const name = p ? p.title || 'Untitled' : formName(item.form);
+  const p = null;
+  const href = `#/piece/${item.k}`;
+  const form = item.form;
+  const photo = null;
+  const name = formName(item.form);
   root.innerHTML = `<div class="random-backdrop" id="rb">
     <div class="random-stage" id="rs">${photo ? `<img src="${esc(photo)}" alt="">` : ''}</div>
     <p class="random-name">${esc(name)}${p?.maker ? ` · ${esc(p.maker)}` : ''}<br><span class="muted small">Click the piece to open it</span></p>
@@ -355,7 +315,7 @@ function viewPiece(k) {
     <div class="detail-view"><div class="canvas" id="canvas"></div><p class="hint">Drag to turn</p></div>
     <div class="detail-panel">
       <a class="back-link" href="#/">← All pieces</a>
-      <p class="eyebrow">${esc(KINDS[form.type].label)} · cut from slabs</p>
+      <p class="eyebrow">Cut from slabs of clay</p>
       <h1 class="piece-name">${esc(formName(form))}</h1>
 
       <table class="spec">
@@ -424,62 +384,262 @@ function viewPiece(k) {
     }
   });
 
-  $view.querySelector('#download').addEventListener('click', () => {
-    if (store.CLOUD && !store.currentUser()) return askSignIn();
-    confirmModal(
-      'Begin this piece?',
-      `When you download the pattern, ${APP_NAME} starts making it with you, step by step, at the speed of clay. Your account stays locked on this piece until it exists.`,
-      'Download and begin',
-      async () => {
-        const $btn = $view.querySelector('#download');
-        $btn.disabled = true;
-        $btn.textContent = 'Preparing the PDF…';
-        const now = Date.now();
-        const p = {
-          id: store.uid(),
-          source: 'molde',
-          title: formName(form),
-          form,
-          clay,
-          method: 'slab',
-          genStartedAt: session?.startedAt || now,
-          chosenAt: now,
-          formsSeen: session?.forms.length || 0,
-          stage: 0,
-          stageStartedAt: now,
-          log: {},
-          photos: [],
-          completedAt: null,
-          broken: false,
-          maker: store.userName() || store.loadSettings().maker || '',
-          image: view.snapshot(1000, 800),
-          fast: FAST,
-        };
-        try {
-          await downloadPattern(p);
-        } catch (err) {
-          console.error(err);
-          alert('Could not make the PDF. Check your internet connection and try again.');
-          $btn.disabled = false;
-          $btn.textContent = 'Download pattern';
-          return;
-        }
-        try {
-          p.image = await store.keepFile(p.id, p.image, 'render');
-        } catch (e) {
-          console.warn(e);
-        }
-        markWait(p);
-        if (!(await save(p))) {
-          $btn.disabled = false;
-          $btn.textContent = 'Download pattern';
-          return;
-        }
-        session = null;
-        go('#/');
+  $view.querySelector('#download').addEventListener('click', () => beginPiece(form, clay, view, $view.querySelector('#download')));
+}
+
+// The minimum time a piece takes: the waits of the clay, which cannot be skipped.
+function minimumTime(form, clay) {
+  const hours = stagesFor(form, clay).filter((s) => s.kind === 'wait').reduce((a, s) => a + s.hours, 0);
+  return { hours, days: Math.ceil(hours / 24) };
+}
+
+// Download the pattern and begin the piece: from now on the site follows the clay.
+function beginPiece(form, clay, view, $btn) {
+  if (store.CLOUD && !store.currentUser()) return askSignIn();
+  const t = minimumTime(form, clay);
+  confirmModal(
+    `This will take at least ${t.days} days.`,
+    `The clay needs ${t.hours} hours of waiting before this piece exists, and none of them can be skipped. When you download the pattern, ${APP_NAME} starts making it with you, step by step, at the speed of clay. Your account stays on this piece until it is finished.`,
+    'Download and begin',
+    async () => {
+      const label = $btn.textContent;
+      $btn.disabled = true;
+      $btn.textContent = 'Preparing the PDF…';
+      const now = Date.now();
+      const p = {
+        id: store.uid(),
+        source: 'molde',
+        title: formName(form),
+        form,
+        clay,
+        method: 'slab',
+        genStartedAt: session?.startedAt || now,
+        chosenAt: now,
+        formsSeen: session?.forms.length || 0,
+        stage: 0,
+        stageStartedAt: now,
+        log: {},
+        photos: [],
+        photoNotes: [],
+        completedAt: null,
+        broken: false,
+        maker: store.userName() || store.loadSettings().maker || '',
+        image: view.snapshot(1000, 800),
+        fast: FAST,
+      };
+      try {
+        await downloadPattern(p);
+      } catch (err) {
+        console.error(err);
+        alert('Could not make the PDF. Check your internet connection and try again.');
+        $btn.disabled = false;
+        $btn.textContent = label;
+        return;
       }
-    );
+      try {
+        p.image = await store.keepFile(p.id, p.image, 'render');
+      } catch (e) {
+        console.warn(e);
+      }
+      markWait(p);
+      if (!(await save(p))) {
+        $btn.disabled = false;
+        $btn.textContent = label;
+        return;
+      }
+      session = null;
+      drawState = null;
+      go('#/');
+    }
+  );
+}
+
+/* ---------- draw your own: a 2D shape becomes a piece with its pattern ---------- */
+
+let drawState = null; // kept while you move around the site
+
+function viewDraw() {
+  document.body.dataset.page = 'piece';
+  if (!drawState) drawState = { mode: 'round', pts: [[3.5, 0], [4.5, 4], [4, 9], [2, 12], [1.8, 15], [2.2, 16]], depth: 4, seed: newSeed() };
+  const st = drawState;
+  let clay = 'kiln';
+  // editor area: 1 cm = S px
+  const S = 13, AX = 26, BY = 300, W = 160, MAXH = 22;
+
+  $view.innerHTML = `
+  <section class="detail">
+    <div class="detail-view"><div class="canvas" id="canvas"></div><p class="hint">Drag to turn</p></div>
+    <div class="detail-panel">
+      <a class="back-link" href="#/">← All pieces</a>
+      <p class="eyebrow">Draw your own</p>
+      <h1 class="piece-name" id="dname"></h1>
+      <div class="seg wide" id="mode">
+        <button type="button" data-v="round">Round</button>
+        <button type="button" data-v="flat">Flat</button>
+      </div>
+      <p class="muted small" id="dhint"></p>
+      <svg class="draw-pad" id="pad" width="${W + AX + 10}" height="${BY + 14}"></svg>
+      <p class="muted small">Drag the points. Double-click the line to add a point, double-click a point to take it away.</p>
+      <table class="spec">
+        <tr><th>Size</th><td colspan="2" id="dsize"></td></tr>
+        <tr class="depth-row"><th>Depth</th><td id="v-d"></td><td><span class="stepper"><button type="button" data-d="-1" aria-label="Less">−</button><button type="button" data-d="1" aria-label="More">+</button></span></td></tr>
+        <tr><th>Difficulty</th><td colspan="2" id="diff"></td></tr>
+        <tr><th>Clay</th><td colspan="2">
+          <div class="seg" id="clay">
+            <button type="button" data-v="kiln" class="on">Kiln</button>
+            <button type="button" data-v="air">Air-dry</button>
+          </div></td></tr>
+        <tr><th>You need</th><td colspan="2" id="need"></td></tr>
+      </table>
+      <p class="eyebrow">The pattern</p>
+      <div class="pattern-preview" id="parts"></div>
+      <button class="btn primary large block" id="download" type="button">Download pattern</button>
+      <p class="muted small center">${store.CLOUD && !store.currentUser() ? 'Sign in with Google to begin. ' : ''}Once you download it, the making begins. One piece at a time.</p>
+    </div>
+  </section>`;
+  const $ = (q) => $view.querySelector(q);
+  const view = new VesselView($('#canvas'));
+  onLeave(() => view.dispose());
+  let form = null;
+  let fitted = false;
+
+  const NS = 'http://www.w3.org/2000/svg';
+  const pad = $('#pad');
+  const toS = ([x, y]) => [AX + x * S, BY - y * S];
+  const maxX = () => (st.mode === 'flat' ? 7 : 9);
+  const toC = (sx, sy) => [Math.max(0.6, Math.min(maxX(), (sx - AX) / S)), Math.max(0, Math.min(MAXH, (BY - sy) / S))];
+  const el = (t, a) => {
+    const e = document.createElementNS(NS, t);
+    for (const k in a) e.setAttribute(k, a[k]);
+    return e;
+  };
+  const local = (ev) => {
+    const r = pad.getBoundingClientRect();
+    return toC(ev.clientX - r.left, ev.clientY - r.top);
+  };
+
+  function drawPad() {
+    pad.innerHTML = '';
+    for (let i = 0; i <= MAXH; i += 2) pad.appendChild(el('line', { x1: AX, x2: AX + W, y1: BY - i * S, y2: BY - i * S, stroke: '#eee' }));
+    for (let i = 2; i <= 12; i += 2) pad.appendChild(el('line', { x1: AX + i * S, x2: AX + i * S, y1: BY - MAXH * S, y2: BY, stroke: '#f2f2f2' }));
+    pad.appendChild(el('line', { x1: AX, x2: AX, y1: 4, y2: BY, stroke: '#111', 'stroke-dasharray': '4 3' }));
+    pad.appendChild(el('line', { x1: AX, x2: AX + W, y1: BY, y2: BY, stroke: '#bbb' }));
+    const t = el('text', { x: AX + W, y: BY + 12, 'font-size': 10, fill: '#999', 'text-anchor': 'end' });
+    t.textContent = '1 square = 2 cm';
+    pad.appendChild(t);
+    const line = el('path', { d: `M${AX} ${BY} L` + st.pts.map((q) => toS(q).join(' ')).join(' L'), fill: 'none', stroke: '#111', 'stroke-width': 2, class: 'pad-line' });
+    pad.appendChild(line);
+    line.addEventListener('dblclick', (ev) => {
+      if (st.pts.length >= 10) return;
+      const c = local(ev);
+      let i = st.pts.findIndex((q) => q[1] > c[1]);
+      if (i <= 0) i = st.pts.length;
+      st.pts.splice(i, 0, c);
+      update(true);
+    });
+    st.pts.forEach((q, i) => {
+      const [x, y] = toS(q);
+      const c = el('circle', { cx: x, cy: y, r: 7, class: 'pad-pt' });
+      c.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        c.setPointerCapture(ev.pointerId);
+        const move = (e) => {
+          let [cx, cy] = local(e);
+          if (i === 0) cy = 0;
+          const lo = i > 0 ? st.pts[i - 1][1] + 0.6 : 0;
+          const hi = i < st.pts.length - 1 ? st.pts[i + 1][1] - 0.6 : MAXH;
+          st.pts[i] = [cx, Math.max(lo, Math.min(hi, cy))];
+          const [nx, ny] = toS(st.pts[i]);
+          c.setAttribute('cx', nx);
+          c.setAttribute('cy', ny);
+          line.setAttribute('d', `M${AX} ${BY} L` + st.pts.map((qq) => toS(qq).join(' ')).join(' L'));
+          update(false);
+        };
+        const up = () => {
+          c.removeEventListener('pointermove', move);
+          c.removeEventListener('pointerup', up);
+          update(true);
+        };
+        c.addEventListener('pointermove', move);
+        c.addEventListener('pointerup', up);
+      });
+      c.addEventListener('dblclick', () => {
+        if (st.pts.length > 3 && i > 0) {
+          st.pts.splice(i, 1);
+          update(true);
+        }
+      });
+      pad.appendChild(c);
+    });
+  }
+
+  function partsPreview() {
+    const { parts } = pattern(form, clay, '');
+    $('#parts').innerHTML = parts
+      .map((pt) => {
+        const sc = Math.min(70 / pt.w, 70 / pt.h);
+        const shapes = pt.shapes
+          .map((q) => {
+            if (q.t === 'path') return `<path d="M${q.pts.map((v) => v[0].toFixed(1) + ' ' + v[1].toFixed(1)).join('L')}Z"/>`;
+            if (q.t === 'circle') return `<circle cx="${q.cx}" cy="${q.cy}" r="${q.r}"/>`;
+            if (q.t === 'rect') return `<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}"/>`;
+            return '';
+          })
+          .join('');
+        const cap = pt.caption.replace(/^\s*·\s*/, '');
+        return `<figure><svg viewBox="0 0 ${pt.w} ${pt.h}" width="${(pt.w * sc).toFixed(0)}" height="${(pt.h * sc).toFixed(0)}"><g fill="none" stroke="#111" stroke-width="${(1.4 / sc).toFixed(2)}" stroke-dasharray="${(4 / sc).toFixed(1)} ${(3 / sc).toFixed(1)}">${shapes}</g></svg><figcaption>${esc(cap)}</figcaption></figure>`;
+      })
+      .join('');
+  }
+
+  function update(full) {
+    form = drawnForm(st.mode, st.pts, st.depth, st.seed);
+    view.setForm(form, { fit: !fitted });
+    view.setLook('glazed');
+    fitted = true;
+    if (full) {
+      drawPad();
+      partsPreview();
+    }
+    const m = measures(form);
+    $('#dname').textContent = formName(form);
+    $('#dsize').textContent = st.mode === 'flat' ? `${r1(m.height)} cm tall · ${r1(m.width)} cm wide · ${r1(m.depth)} cm deep` : `${r1(m.height)} cm tall · Ø ${r1(m.width)} cm`;
+    $('#v-d').textContent = `${st.depth} cm`;
+    const lv = difficulty(form);
+    $('#diff').innerHTML = `${dots(lv)} <span class="muted">${LEVELS[lv]}</span>`;
+    const g = clayGrams(form, clay);
+    const n = pattern(form, clay).parts.length;
+    $('#need').textContent = `about ${g >= 1000 ? (g / 1000).toFixed(1) + ' kg' : g + ' g'} of clay · ${n} paper pattern${n === 1 ? '' : 's'}`;
+  }
+
+  function setMode(m) {
+    st.mode = m;
+    if (m === 'flat') st.pts = st.pts.map(([x, y]) => [Math.min(x, 7), y]);
+    $view.querySelectorAll('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === m));
+    $('.depth-row').hidden = m !== 'flat';
+    $('#dhint').textContent = m === 'flat' ? 'Draw half of the outline. It is mirrored on the dashed line, front and back.' : 'Draw half of the profile. It turns around the dashed line.';
+    fitted = false;
+    update(true);
+  }
+  $('#mode').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) setMode(b.dataset.v);
   });
+  $('.depth-row').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    st.depth = Math.max(2, Math.min(8, st.depth + 0.5 * Number(b.dataset.d)));
+    update(true);
+  });
+  $('#clay').addEventListener('click', (e) => {
+    const c = e.target.closest('button');
+    if (!c) return;
+    clay = c.dataset.v;
+    $view.querySelectorAll('#clay button').forEach((x) => x.classList.toggle('on', x === c));
+    update(true);
+  });
+  $('#download').addEventListener('click', () => beginPiece(JSON.parse(JSON.stringify(form)), clay, view, $('#download')));
+  setMode(st.mode);
 }
 
 function askSignIn() {
@@ -494,6 +654,7 @@ async function viewMaking(id, seq) {
   const p = mine.find((x) => x.id === id) || (await store.getPiece(id));
   if (stale(seq)) return;
   if (!p || !p.form) return go('#/');
+  if (p.completedAt) return viewDone(id, seq);
   document.body.dataset.page = 'making';
   const stages = stagesOf(p);
   const name = formName(p.form);
@@ -556,80 +717,9 @@ async function viewMaking(id, seq) {
       .join('');
   }
 
-  function finishedCard() {
-    const $card = $('#card');
-    view.setLook('glazed');
-    const shots = stages.filter((st) => p.log[st.id]?.photo);
-    $card.innerHTML = `
-      <p class="eyebrow">Finished</p>
-      <h3>It exists.</h3>
-      <p class="big-line">Chosen in ${esc(formatLong(p.chosenAt - p.genStartedAt))}.<br>Made in ${esc(formatLong(p.completedAt - p.chosenAt))}.</p>
-      <div class="photos">${p.photos.map((ph) => `<img src="${esc(ph)}" alt="">`).join('')}</div>
-      ${shots.length ? `<p class="eyebrow">Archive</p><div class="photos">${shots.map((st) => `<figure><img src="${esc(p.log[st.id].photo)}" alt=""><figcaption>${esc(st.title)}</figcaption></figure>`).join('')}</div>` : ''}
-      ${
-        own
-          ? `<label class="name-in"><span>Made by</span><input type="text" id="maker" maxlength="60" value="${esc(p.maker || '')}"></label>
-      <label class="name-in"><span>What did you think?</span><textarea id="notes" rows="3" maxlength="600">${esc(p.notes || '')}</textarea></label>
-      <label class="photo-in"><input type="file" accept="image/*" multiple hidden><span>Add photos of the finished piece</span></label>
-      <label class="check"><input type="checkbox" id="public" ${p.public ? 'checked' : ''}> Show on the ${APP_NAME} home page</label>
-      <button class="btn primary block" id="cert" type="button">Download certificate</button>
-      <a class="btn block" href="#/archive" style="margin-top:8px">Archive</a>`
-          : `${p.maker ? `<p>Made by <strong>${esc(p.maker)}</strong></p>` : ''}${p.notes ? `<p class="quote">“${esc(p.notes)}”</p>` : ''}`
-      }`;
-    if (!own) return;
-    let timer = null;
-    const later = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => save(p), 700);
-    };
-    $card.querySelector('#maker').addEventListener('input', (e) => {
-      p.maker = e.target.value.trim();
-      store.saveSettings({ ...store.loadSettings(), maker: p.maker });
-      later();
-    });
-    $card.querySelector('#notes').addEventListener('input', (e) => {
-      p.notes = e.target.value;
-      later();
-    });
-    $card.querySelector('#public').addEventListener('change', async (e) => {
-      p.public = e.target.checked;
-      publicCache = null;
-      if (await save(p)) toast(p.public ? 'It is on the home page now.' : 'Only in your collection now.');
-    });
-    $card.querySelector('.photo-in input').addEventListener('change', async (e) => {
-      $card.querySelector('.photo-in span').textContent = 'Uploading…';
-      try {
-        for (const f of [...e.target.files].slice(0, 6)) p.photos.push(await store.keepFile(p.id, await compressImage(f, 1200, 0.8)));
-      } catch (err) {
-        console.error(err);
-        toast('Could not upload the photo.');
-      }
-      await save(p);
-      finishedCard();
-    });
-    $card.querySelector('#cert').addEventListener('click', async (e) => {
-      const b = e.currentTarget;
-      b.disabled = true;
-      b.textContent = 'Preparing…';
-      try {
-        await downloadCertificate(p);
-      } catch (err) {
-        console.error(err);
-        alert('Could not make the PDF. Check your internet connection and try again.');
-      }
-      b.disabled = false;
-      b.textContent = 'Download certificate';
-    });
-  }
-
   function renderCard() {
     renderTimeline();
     const $card = $('#card');
-    if (p.completedAt) {
-      finishedCard();
-      tick();
-      return;
-    }
     if (!own) {
       $card.innerHTML = '<p class="muted">This piece is still being made.</p>';
       tick();
@@ -650,10 +740,10 @@ async function viewMaking(id, seq) {
         <label class="photo-in"><input type="file" accept="image/*" multiple hidden><span>Add photos of your piece (optional)</span></label>
         <label class="name-in"><span>Made by</span><input type="text" id="maker" maxlength="60" value="${esc(p.maker || '')}"></label>
         <label class="name-in"><span>What did you think? (optional)</span><textarea id="notes" rows="3" maxlength="600">${esc(p.notes || '')}</textarea></label>
-        <label class="check"><input type="checkbox" id="public"> Show it on the ${APP_NAME} home page</label>
         <button class="btn primary block" id="finish" type="button">Finish</button>`;
     } else {
       body += `<label class="photo-in">${log.photo ? `<img src="${esc(log.photo)}" alt="">` : ''}<input type="file" accept="image/*" hidden><span>${log.photo ? 'Change the photo' : 'Add a photo of this step (optional)'}</span></label>
+        ${log.photo ? `<label class="name-in"><span>A note about this photo (optional)</span><input type="text" id="pnote" maxlength="200" value="${esc(log.note || '')}"></label>` : ''}
         <button class="btn primary block" id="next" type="button">${st.kind === 'wait' ? 'Ready, next step' : 'Done, next step'}</button>`;
     }
     $card.innerHTML = body;
@@ -689,6 +779,12 @@ async function viewMaking(id, seq) {
       p.maker = e.target.value.trim();
       store.saveSettings({ ...store.loadSettings(), maker: p.maker });
     });
+    let noteTimer = null;
+    $card.querySelector('#pnote')?.addEventListener('input', (e) => {
+      p.log[st.id] = { ...(p.log[st.id] || {}), note: e.target.value };
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => save(p), 700);
+    });
     $card.querySelector('#notes')?.addEventListener('input', (e) => {
       p.notes = e.target.value;
     });
@@ -697,8 +793,8 @@ async function viewMaking(id, seq) {
       p.log[st.id] = { start: p.stageStartedAt, end: now };
       p.completedAt = now;
       p.waitEndsAt = null;
-      p.public = $card.querySelector('#public').checked;
-      publicCache = null;
+      p.public = false;
+      p.photoNotes = p.photoNotes || [];
       await save(p);
       go(`#/done/${p.id}`);
     });
@@ -737,13 +833,127 @@ async function viewMaking(id, seq) {
   onLeave(() => clearInterval(timer));
 }
 
+/* ---------- a finished piece: its receipt and its photos (the archive page of a piece) ---------- */
+
+async function viewDone(id, seq) {
+  const p = mine.find((x) => x.id === id) || (await store.getPiece(id));
+  if (stale(seq)) return;
+  if (!p || !p.form) return go('#/');
+  if (!p.completedAt) return viewMaking(id, seq);
+  document.body.dataset.page = 'done';
+  const own = store.isMine(p);
+  const stages = stagesOf(p).filter((st) => st.kind !== 'present');
+  const g = clayGrams(p.form, p.clay);
+  const chooseMs = Math.max(0, p.chosenAt - p.genStartedAt);
+  const makeMs = p.completedAt - p.chosenAt;
+  p.photoNotes = p.photoNotes || [];
+
+  const row = (a, b) => `<div class="rc-row"><span>${esc(a)}</span><span>${esc(b)}</span></div>`;
+  const receipt = `
+    <div class="receipt">
+      <div class="rc-head">${APP_NAME.toUpperCase()}<br><span>receipt</span></div>
+      <hr>
+      ${row('Piece', formName(p.form))}
+      ${p.maker ? row('Made by', p.maker) : ''}
+      ${row('Clay', `${g} g · ${p.clay === 'air' ? 'air-dry' : 'kiln'}`)}
+      <hr>
+      ${row('Chosen', fmtDate(p.chosenAt))}
+      ${row('Finished', fmtDate(p.completedAt))}
+      <hr>
+      ${stages.map((st) => { const l = p.log[st.id]; return row(st.title, l && l.start && l.end ? formatLong(l.end - l.start) : '-'); }).join('')}
+      <hr>
+      ${row('Time to choose', formatLong(chooseMs))}
+      ${row('Time to exist', formatLong(makeMs))}
+      <hr>
+      <div class="rc-foot">fast to choose<br>slow to exist</div>
+    </div>`;
+
+  $view.innerHTML = `
+  <section class="detail done-top">
+    <div class="detail-view"><div class="canvas" id="canvas"></div><p class="hint">Drag to turn</p></div>
+    <div class="detail-panel">
+      <a class="back-link" href="#/archive">← Archive</a>
+      <p class="eyebrow">${esc(formName(p.form))}</p>
+      <h1 class="piece-name">It exists.</h1>
+      ${receipt}
+      <button class="btn primary block" id="cert" type="button">Download receipt</button>
+      <button class="btn block" id="again" type="button" style="margin-top:8px">Download the pattern again</button>
+    </div>
+  </section>
+  <section class="done-photos">
+    <p class="eyebrow">Photos</p>
+    <div class="photo-grid" id="pgrid"></div>
+  </section>`;
+  const $ = (q) => $view.querySelector(q);
+  const view = new VesselView($('#canvas'));
+  onLeave(() => view.dispose());
+  view.setForm(p.form);
+  view.setLook('glazed');
+
+  function renderPhotos() {
+    const items = [
+      ...stagesOf(p).filter((st) => p.log[st.id]?.photo).map((st) => ({ src: p.log[st.id].photo, note: p.log[st.id].note || '', set: (v) => (p.log[st.id].note = v) })),
+      ...p.photos.map((src, i) => ({ src, note: p.photoNotes[i] || '', set: (v) => (p.photoNotes[i] = v) })),
+    ];
+    $('#pgrid').innerHTML =
+      items
+        .map(
+          (it, i) => `<figure><img src="${esc(it.src)}" alt="">${
+            own ? `<textarea data-i="${i}" rows="2" maxlength="200" placeholder="Write a note (optional)">${esc(it.note)}</textarea>` : it.note ? `<figcaption>${esc(it.note)}</figcaption>` : ''
+          }</figure>`
+        )
+        .join('') + (own ? `<label class="photo-add"><input type="file" accept="image/*" multiple hidden><span>+ Add photos</span></label>` : '');
+    if (!own) return;
+    let timer = null;
+    $view.querySelectorAll('#pgrid textarea').forEach((ta) =>
+      ta.addEventListener('input', () => {
+        items[Number(ta.dataset.i)].set(ta.value);
+        clearTimeout(timer);
+        timer = setTimeout(() => save(p), 700);
+      })
+    );
+    $('#pgrid .photo-add input').addEventListener('change', async (e) => {
+      const files = [...e.target.files];
+      if (!files.length) return;
+      $('#pgrid .photo-add span').textContent = 'Uploading…';
+      try {
+        for (const f of files.slice(0, 12)) {
+          p.photos.push(await store.keepFile(p.id, await compressImage(f, 1200, 0.8)));
+          p.photoNotes.push('');
+        }
+      } catch (err) {
+        console.error(err);
+        toast('Could not upload the photo.');
+      }
+      await save(p);
+      renderPhotos();
+    });
+  }
+  renderPhotos();
+
+  $('#again').addEventListener('click', () => downloadPattern(p).catch(() => alert('Could not make the PDF. Check your internet connection.')));
+  $('#cert').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    b.textContent = 'Preparing…';
+    try {
+      await downloadCertificate(p);
+    } catch (err) {
+      console.error(err);
+      alert('Could not make the PDF. Check your internet connection and try again.');
+    }
+    b.disabled = false;
+    b.textContent = 'Download receipt';
+  });
+}
+
 /* ---------- a piece someone shared (or one I uploaded) ---------- */
 
 async function viewShared(id, seq) {
   const p = mine.find((x) => x.id === id) || (await store.getPiece(id));
   if (stale(seq)) return;
   if (!p) return go('#/');
-  if (p.source !== 'upload' && p.form && store.isMine(p)) return viewMaking(id, seq);
+  if (p.source !== 'upload' && p.form && store.isMine(p)) return viewDone(id, seq);
   document.body.dataset.page = 'shared';
   const own = store.isMine(p);
   const lv = p.form ? difficulty(p.form) : p.difficulty || 0;
@@ -754,7 +964,7 @@ async function viewShared(id, seq) {
     <div class="detail-view">${p.form ? '<div class="canvas" id="canvas"></div><p class="hint">Drag to turn</p>' : `<div class="shared-photo">${photos[0] ? `<img src="${esc(photos[0])}" alt="">` : ''}</div>`}</div>
     <div class="detail-panel">
       <a class="back-link" href="${own ? '#/archive' : '#/'}">← ${own ? 'Archive' : 'All pieces'}</a>
-      <p class="eyebrow">${p.form ? `${esc(KINDS[p.form.type].label)} · made with ${APP_NAME}` : 'Made by hand'}</p>
+      <p class="eyebrow">${p.form ? `${esc(formName(p.form))} · made with ${APP_NAME}` : 'Made by hand'}</p>
       <h1 class="piece-name">${esc(p.title || 'Untitled')}</h1>
       <table class="spec">
         ${p.maker ? `<tr><th>Made by</th><td>${esc(p.maker)}</td></tr>` : ''}
@@ -768,8 +978,7 @@ async function viewShared(id, seq) {
       ${p.patternUrl ? `<a class="btn block" href="${esc(p.patternUrl)}" target="_blank" rel="noopener" style="margin-top:8px">Their pattern</a>` : ''}
       ${
         own
-          ? `<label class="check"><input type="checkbox" id="public" ${p.public ? 'checked' : ''}> Show on the ${APP_NAME} home page</label>
-             <button class="link-btn" id="delete" type="button">Delete</button>`
+          ? `<button class="link-btn" id="delete" type="button">Delete</button>`
           : ''
       }
     </div>
@@ -786,11 +995,6 @@ async function viewShared(id, seq) {
       go(`#/piece/${session.forms.length - 1}`);
     });
   }
-  $view.querySelector('#public')?.addEventListener('change', async (e) => {
-    p.public = e.target.checked;
-    publicCache = null;
-    if (await save(p)) toast(p.public ? 'It is on the home page now.' : 'Only in your collection now.');
-  });
   $view.querySelector('#delete')?.addEventListener('click', () =>
     confirmModal('Delete this piece?', 'It will be removed from your collection and from the home page. This cannot be undone.', 'Delete', async () => {
       try {
@@ -800,7 +1004,6 @@ async function viewShared(id, seq) {
         toast('Could not delete it.');
         return;
       }
-      publicCache = null;
       go('#/archive');
     })
   );
@@ -817,7 +1020,7 @@ async function viewArchive(seq) {
   $view.innerHTML = `
   <section class="shelf">
     <div class="shelf-intro">
-      <p>Archive<br><span class="muted">${list.length} piece${list.length === 1 ? '' : 's'} made by you.</span></p>
+      <p>Archive<br><span class="muted">${list.length} piece${list.length === 1 ? '' : 's'} made by you. Only you can see them.</span></p>
     </div>
     ${active ? `<a class="now-making" href="#/done/${active.id}"><strong>Now making:</strong> ${esc(formName(active.form))} · ${esc(stagesOf(active)[active.stage].title)} →</a>` : ''}
     <div class="shelf-grid" id="grid"></div>
@@ -828,14 +1031,15 @@ async function viewArchive(seq) {
   onLeave(() => grid.dispose());
   const $grid = $view.querySelector('#grid');
   $grid.innerHTML =
-    `<a class="cell cell-add" href="#/add" title="Add a piece you made"><div class="add-square"><span>+</span></div><div class="cell-info"><span>Add a piece</span></div></a>` +
     list
       .map((p, i) => {
         const photo = p.photos?.[0];
         const lv = p.form ? difficulty(p.form) : p.difficulty || 0;
-        const status = p.source !== 'upload' && !p.completedAt ? 'in progress' : p.public ? 'on the home page' : '';
+        const status = p.source !== 'upload' && !p.completedAt ? 'in progress' : p.completedAt && p.chosenAt ? formatLong(p.completedAt - p.chosenAt) : '';
         const href = p.source === 'upload' ? `#/p/${p.id}` : `#/done/${p.id}`;
-        return `<a class="cell" href="${href}" data-n="${i}">${photo ? `<div class="cell-photo"><img src="${esc(photo)}" alt="" loading="lazy"></div>` : '<div class="cell-3d"></div>'}<div class="cell-info"><span>${esc(p.title || 'Untitled')}${status ? `<br><em>${esc(status)}</em>` : ''}</span>${dots(lv)}</div></a>`;
+        const title = p.form ? formName(p.form) : p.title || 'Untitled';
+        const cover = p.form ? '<div class="cell-3d"></div>' : `<div class="cell-photo"><img src="${esc(photo)}" alt="" loading="lazy"></div>`;
+        return `<a class="cell" href="${href}" data-n="${i}">${cover}<div class="cell-info"><span>${esc(title)}${status ? `<br><em>${esc(status)}</em>` : ''}</span>${dots(lv)}</div></a>`;
       })
       .join('');
   list.forEach((p, i) => {
@@ -931,76 +1135,6 @@ async function viewAccount(seq) {
   });
 }
 
-/* ---------- add a piece made outside Molde ---------- */
-
-function viewUpload() {
-  document.body.dataset.page = 'add';
-  if (needAccount('Add a piece', 'Sign in to add pieces to your archive.')) return;
-  let level = 2;
-  const photos = [];
-  let patternFile = null;
-  $view.innerHTML = `
-  <section class="upload">
-    <a class="back-link" href="#/archive">← Archive</a>
-    <h1 class="archive-title">Add a piece you made</h1>
-    <label class="name-in"><span>Name of the piece</span><input type="text" id="u-title" maxlength="80" placeholder="Blue jug"></label>
-    <label class="name-in"><span>Made by</span><input type="text" id="u-maker" maxlength="60" value="${esc(store.loadSettings().maker || store.userName() || '')}"></label>
-    <div class="name-in"><span>Difficulty</span><div class="dot-pick" id="u-level">${[1, 2, 3, 4, 5].map((i) => `<button type="button" data-v="${i}" aria-label="${LEVELS[i]}"></button>`).join('')}<em id="u-level-label"></em></div></div>
-    <label class="name-in"><span>What did you think?</span><textarea id="u-notes" rows="3" maxlength="600"></textarea></label>
-    <div class="photos" id="u-photos"></div>
-    <label class="photo-in"><input type="file" id="u-photo" accept="image/*" multiple hidden><span>Add photos (the first one is the cover)</span></label>
-    <label class="photo-in"><input type="file" id="u-pattern" accept="application/pdf,image/*" hidden><span id="u-pattern-label">Add its pattern, if you have one (PDF or photo)</span></label>
-    <label class="check"><input type="checkbox" id="u-public"> Show it on the ${APP_NAME} home page</label>
-    <button class="btn primary large block" id="u-save" type="button">Save</button>
-  </section>`;
-  const $ = (s) => $view.querySelector(s);
-  const paintLevel = () => {
-    $view.querySelectorAll('#u-level button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) <= level));
-    $('#u-level-label').textContent = LEVELS[level];
-  };
-  paintLevel();
-  $('#u-level').addEventListener('click', (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    level = Number(b.dataset.v);
-    paintLevel();
-  });
-  $('#u-photo').addEventListener('change', async (e) => {
-    for (const f of [...e.target.files].slice(0, 6 - photos.length)) photos.push(await compressImage(f, 1200, 0.8));
-    $('#u-photos').innerHTML = photos.map((ph) => `<img src="${ph}" alt="">`).join('');
-  });
-  $('#u-pattern').addEventListener('change', (e) => {
-    patternFile = e.target.files[0] || null;
-    $('#u-pattern-label').textContent = patternFile ? `Pattern: ${patternFile.name}` : 'Add its pattern, if you have one (PDF or photo)';
-  });
-  $('#u-save').addEventListener('click', async (e) => {
-    const title = $('#u-title').value.trim();
-    if (!title || !photos.length) return toast('Give it a name and at least one photo.');
-    const b = e.currentTarget;
-    b.disabled = true;
-    b.textContent = 'Saving…';
-    const id = store.uid();
-    try {
-      const urls = [];
-      for (let i = 0; i < photos.length; i++) urls.push(await store.keepFile(id, photos[i], `photo-${i}`));
-      const patternUrl = patternFile ? await store.keepFile(id, patternFile, 'pattern') : null;
-      const maker = $('#u-maker').value.trim();
-      store.saveSettings({ ...store.loadSettings(), maker });
-      const p = { id, source: 'upload', title, maker, difficulty: level, notes: $('#u-notes').value, photos: urls, patternUrl, public: $('#u-public').checked, completedAt: Date.now() };
-      if (await save(p)) {
-        publicCache = null;
-        go('#/archive');
-        return;
-      }
-    } catch (err) {
-      console.error(err);
-      toast('Could not save. Check your connection and try again.');
-    }
-    b.disabled = false;
-    b.textContent = 'Save';
-  });
-}
-
 /* ---------- PDFs: the pattern and the certificate ---------- */
 
 function sizeLine(form) {
@@ -1043,16 +1177,18 @@ async function downloadCertificate(p) {
   const stages = [];
   for (const st of stagesOf(p)) {
     const log = p.log[st.id] || {};
-    stages.push({ title: st.title, start: fmtDate(log.start), end: fmtDate(log.end), took: log.start && log.end ? formatLong(log.end - log.start) : '-', photo: await asDataUrl(log.photo) });
+    stages.push({ title: st.title, start: fmtDate(log.start), end: fmtDate(log.end), took: log.start && log.end ? formatLong(log.end - log.start) : '-', photo: await asDataUrl(log.photo), note: log.note || '' });
   }
   const photos = [];
   for (const ph of p.photos) photos.push(await asDataUrl(ph));
+  const notes = (p.photoNotes || []).filter((_, i) => photos[i]);
   return certificatePDF({
     app: APP_NAME,
     name,
     maker: p.maker,
     image: await asDataUrl(p.image),
     photos: photos.filter(Boolean),
+    photoNotes: notes,
     chosenIn: formatLong(p.chosenAt - p.genStartedAt),
     madeIn: formatLong(p.completedAt - p.chosenAt),
     level: { n: lv, label: LEVELS[lv] },
@@ -1097,10 +1233,10 @@ function confirmModal(title, text, okLabel, onOk) {
 function openAbout() {
   modal(`
     <h2>About ${APP_NAME}</h2>
-    <p>Machines make forms in seconds. Clay takes days.</p>
-    <p>${APP_NAME} shows dozens of ceramic pieces at once, generated by rules and made by people. Every one of them can be cut from flat slabs of clay. Choose one, adjust it a little, and download its pattern: a PDF with real-size paper templates, already enlarged for the shrinkage of the clay, and the steps to build it.</p>
-    <p>From that moment the website slows down to the speed of the material. Building, leather-hard, bone dry, firing: each wait is a real countdown that cannot be skipped. One piece at a time. Add a photo at each stage if you like; at the end you get a certificate with every date and every photo, and you can show your piece on the home page.</p>
-    <p class="muted">A product design and vibe coding project.</p>`);
+    <p>Most things on a screen happen at once. Clay doesn't.</p>
+    <p>${APP_NAME} is a website with a collection of ceramic pieces, or one you draw yourself. You choose one, adjust its size and download the paper patterns to build it from slabs of clay. Choosing takes a second; making it takes days.</p>
+    <p>From that moment the site follows the clay. Each stage has its own time: it has to rest, dry slowly, go into the kiln twice. The waits are real and none of them can be skipped. One piece at a time. At the end you get a receipt with the time of every stage, and your piece stays in your archive, with your photos if you add them.</p>
+    <p class="muted">Made in the Vibe Coding course at Elisava, written with the help of AI.</p>`);
 }
 document.getElementById('about-btn').addEventListener('click', openAbout);
 document.getElementById('account-btn').addEventListener('click', () => go('#/me'));
