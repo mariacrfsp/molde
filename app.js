@@ -299,8 +299,10 @@ function showRandom(item) {
 
 // Small drawings of the paper pattern pieces, shown on the piece page.
 function patternPreview(form, clay) {
+  // papers that are the same shape (one piece printed on a few sheets) are shown once
   const { parts } = pattern(form, clay, '');
   return parts
+    .filter((pt) => !pt.gi)
     .map((pt) => {
       const sc = Math.min(70 / pt.w, 70 / pt.h);
       const shapes = pt.shapes
@@ -311,7 +313,7 @@ function patternPreview(form, clay) {
           return '';
         })
         .join('');
-      const cap = pt.caption.replace(/^\s*·\s*/, '');
+      const cap = pt.caption.replace(/^\s*·\s*/, '').replace(/ · paper 1 of (\d+)/, ' · $1 papers').replace(/ · [\d.]+ cm of [\d.]+ cm/, '').replace(/ · tape the papers [^·]*/, ' · tape them together, cut the clay in one piece ');
       return `<figure><svg viewBox="0 0 ${pt.w} ${pt.h}" width="${(pt.w * sc).toFixed(0)}" height="${(pt.h * sc).toFixed(0)}"><g fill="none" stroke="#111" stroke-width="${(1.4 / sc).toFixed(2)}" stroke-dasharray="${(4 / sc).toFixed(1)} ${(3 / sc).toFixed(1)}">${shapes}</g></svg><figcaption>${esc(cap)}</figcaption></figure>`;
     })
     .join('');
@@ -489,10 +491,13 @@ let drawState = null; // kept while you move around the site
 
 function viewDraw() {
   document.body.dataset.page = 'piece';
-  if (!drawState) drawState = { mode: 'round', pts: [[3.5, 0], [4.5, 4], [4, 9], [2, 12], [1.8, 15], [2.2, 16]], depth: 4, seed: newSeed() };
+  if (!drawState) drawState = { mode: 'round', pts: [[3.5, 0], [4.8, 6], [2, 13], [2.4, 16]], depth: 4, seed: newSeed() };
   const st = drawState;
   st.adj ??= { h: 1, w: 1, open: 1, hole: 1, d: 1 };
   const STEP = 0.05;
+  const MAX_PTS = 6;
+  const MIN_PTS = 3;
+  if (st.pts.length > MAX_PTS) st.pts = st.pts.slice(0, MAX_PTS);
   const stepper = (key) => `<span class="stepper"><button type="button" data-k="${key}" data-d="-1" aria-label="Less">−</button><button type="button" data-k="${key}" data-d="1" aria-label="More">+</button></span>`;
   let clay = 'kiln';
   // editor area: 1 cm = S px
@@ -511,7 +516,12 @@ function viewDraw() {
       </div>
       <p class="muted small" id="dhint"></p>
       <svg class="draw-pad" id="pad" width="${W + AX + 10}" height="${BY + 14}"></svg>
-      <p class="muted small">Drag the points. Double-click the line to add a point, double-click a point to take it away.</p>
+      <div class="pts-row">
+        <button type="button" class="btn small" id="pt-less">− point</button>
+        <span class="muted small" id="pt-count"></span>
+        <button type="button" class="btn small" id="pt-more">+ point</button>
+      </div>
+      <p class="muted small">Drag the points to shape it. Each line between two points is one wall to cut: fewer points, fewer pieces.</p>
       <table class="spec">
         <tr><th>Difficulty</th><td colspan="2" id="diff"></td></tr>
         <tr><th>Height</th><td id="v-h"></td><td>${stepper('h')}</td></tr>
@@ -565,7 +575,7 @@ function viewDraw() {
     const line = el('path', { d: `M${AX} ${BY} L` + st.pts.map((q) => toS(q).join(' ')).join(' L'), fill: 'none', stroke: '#111', 'stroke-width': 2, class: 'pad-line' });
     pad.appendChild(line);
     line.addEventListener('dblclick', (ev) => {
-      if (st.pts.length >= 10) return;
+      if (st.pts.length >= MAX_PTS) return;
       const c = local(ev);
       let i = st.pts.findIndex((q) => q[1] > c[1]);
       if (i <= 0) i = st.pts.length;
@@ -599,7 +609,7 @@ function viewDraw() {
         c.addEventListener('pointerup', up);
       });
       c.addEventListener('dblclick', () => {
-        if (st.pts.length > 3 && i > 0) {
+        if (st.pts.length > MIN_PTS && i > 0) {
           st.pts.splice(i, 1);
           update(true);
         }
@@ -617,6 +627,10 @@ function viewDraw() {
     view.setLook('glazed');
     fitted = true;
     if (full) {
+      const np = st.pts.length;
+      $('#pt-count').textContent = `${np} of ${MAX_PTS} points · ${np - 1} wall${np - 1 === 1 ? '' : 's'}`;
+      $('#pt-less').disabled = np <= MIN_PTS;
+      $('#pt-more').disabled = np >= MAX_PTS;
       drawPad();
       partsPreview();
     }
@@ -666,6 +680,37 @@ function viewDraw() {
     const key = b.dataset.k;
     if (key === 'depth') st.depth = Math.max(2, Math.min(8, st.depth + 0.5 * Number(b.dataset.d)));
     else st.adj[key] = Math.min(ADJ_LIMITS[1], Math.max(ADJ_LIMITS[0], Math.round((st.adj[key] + STEP * Number(b.dataset.d)) * 100) / 100));
+    update(true);
+  });
+  // + point: in the middle of the longest line. − point: the one that changes the shape least.
+  $('#pt-more').addEventListener('click', () => {
+    if (st.pts.length >= MAX_PTS) return;
+    let best = 0;
+    let bestLen = -1;
+    for (let i = 0; i < st.pts.length - 1; i++) {
+      const [x1, y1] = st.pts[i];
+      const [x2, y2] = st.pts[i + 1];
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (y2 - y1 >= 1.2 && len > bestLen) { bestLen = len; best = i; }
+    }
+    if (bestLen < 0) return;
+    const [x1, y1] = st.pts[best];
+    const [x2, y2] = st.pts[best + 1];
+    st.pts.splice(best + 1, 0, [Math.round(((x1 + x2) / 2) * 10) / 10, Math.round(((y1 + y2) / 2) * 10) / 10]);
+    update(true);
+  });
+  $('#pt-less').addEventListener('click', () => {
+    if (st.pts.length <= MIN_PTS) return;
+    let best = 1;
+    let bestD = Infinity;
+    for (let i = 1; i < st.pts.length - 1; i++) {
+      const [ax, ay] = st.pts[i - 1];
+      const [bx, by] = st.pts[i + 1];
+      const [px, py] = st.pts[i];
+      const d = Math.abs((by - ay) * px - (bx - ax) * py + bx * ay - by * ax) / Math.hypot(bx - ax, by - ay);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    st.pts.splice(best, 1);
     update(true);
   });
   $('#clay').addEventListener('click', (e) => {
