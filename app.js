@@ -516,12 +516,9 @@ function viewDraw() {
       </div>
       <p class="muted small" id="dhint"></p>
       <svg class="draw-pad" id="pad" width="${W + AX + 10}" height="${BY + 14}"></svg>
-      <div class="pts-row">
-        <button type="button" class="btn small" id="pt-less">− point</button>
-        <span class="muted small" id="pt-count"></span>
-        <button type="button" class="btn small" id="pt-more">+ point</button>
-      </div>
-      <p class="muted small">Drag the points to shape it. Each line between two points is one wall to cut: fewer points, fewer pieces.</p>
+      <table class="spec pts">
+        <tr><th>Points</th><td id="pt-count"></td><td><span class="stepper"><button type="button" id="pt-less" aria-label="Less">−</button><button type="button" id="pt-more" aria-label="More">+</button></span></td></tr>
+      </table>
       <table class="spec">
         <tr><th>Difficulty</th><td colspan="2" id="diff"></td></tr>
         <tr><th>Height</th><td id="v-h"></td><td>${stepper('h')}</td></tr>
@@ -628,7 +625,7 @@ function viewDraw() {
     fitted = true;
     if (full) {
       const np = st.pts.length;
-      $('#pt-count').textContent = `${np} of ${MAX_PTS} points · ${np - 1} wall${np - 1 === 1 ? '' : 's'}`;
+      $('#pt-count').textContent = np;
       $('#pt-less').disabled = np <= MIN_PTS;
       $('#pt-more').disabled = np >= MAX_PTS;
       drawPad();
@@ -644,7 +641,7 @@ function viewDraw() {
     const fits = fitsSheet(form, 'kiln');
     $('#toobig').hidden = fits;
     $('#download').disabled = !fits;
-    $view.querySelectorAll('.spec .stepper button').forEach((b) => {
+    $view.querySelectorAll('.spec:not(.pts) .stepper button').forEach((b) => {
       const key = b.dataset.k;
       const up = b.dataset.d === '1';
       if (key === 'depth') {
@@ -674,7 +671,7 @@ function viewDraw() {
     const b = e.target.closest('button');
     if (b) setMode(b.dataset.v);
   });
-  $('.spec').addEventListener('click', (e) => {
+  $('.spec:not(.pts)').addEventListener('click', (e) => {
     const b = e.target.closest('.stepper button');
     if (!b || b.disabled) return;
     const key = b.dataset.k;
