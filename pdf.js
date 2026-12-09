@@ -332,7 +332,7 @@ export async function patternPDF(data) {
 export async function certificatePDF(data) {
   const doc = await newDoc();
   const head = `${data.app} · ${data.name}`;
-  header(doc, data.app, 'Certificate of making');
+  header(doc, data.app, 'Receipt');
 
   let y = M + 10;
   text(doc, 'This piece exists.', A4.w / 2, y, { size: 11, color: GREY, align: 'center' });
@@ -360,8 +360,8 @@ export async function certificatePDF(data) {
     text(doc, label, x, y, { size: 9, color: GREY });
     text(doc, value, x, y + 5, { size: 16, bold: true });
   };
-  box('Chosen in', data.chosenIn, M);
-  box('Made in', data.madeIn, A4.w / 2);
+  box('Time to choose', data.chosenIn, M);
+  box('Time to exist', data.madeIn, A4.w / 2);
   y += 16;
 
   y = table(doc, [['Difficulty', data.level, 'dots'], ...data.rows], y);
@@ -386,12 +386,12 @@ export async function certificatePDF(data) {
 
   // archive of photos
   const shots = [
-    ...data.stages.filter((s) => s.photo).map((s) => ({ url: s.photo, caption: s.title })),
-    ...data.photos.slice(1).map((url) => ({ url, caption: 'Finished' })),
+    ...data.stages.filter((s) => s.photo).map((s) => ({ url: s.photo, caption: s.note || '' })),
+    ...data.photos.slice(1).map((url, i) => ({ url, caption: (data.photoNotes || [])[i + 1] || '' })),
   ];
   if (shots.length) {
     y = ensureSpace(doc, y, 60, head);
-    y += text(doc, 'Archive', M, y, { size: 11, bold: true }) + 3;
+    y += text(doc, 'Photos', M, y, { size: 11, bold: true }) + 3;
     const cw = (A4.w - 2 * M - 8) / 3;
     let col = 0;
     let rowH = 0;
@@ -399,7 +399,7 @@ export async function certificatePDF(data) {
       if (col === 0) y = ensureSpace(doc, y, cw + 8, head);
       const x = M + col * (cw + 4);
       const h = image(doc, s.url, x, y, cw, cw);
-      text(doc, s.caption, x + cw / 2, y + h + 1.2, { size: 8, color: GREY, align: 'center' });
+      if (s.caption) text(doc, s.caption, x + cw / 2, y + h + 1.2, { size: 8, color: GREY, align: 'center', maxW: cw });
       rowH = Math.max(rowH, h + 7);
       col++;
       if (col === 3) {
@@ -410,5 +410,5 @@ export async function certificatePDF(data) {
     }
   }
 
-  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - certificate.pdf`);
+  doc.save(`${data.name.replace(/[^\w\- .]+/g, '')} - receipt.pdf`);
 }
