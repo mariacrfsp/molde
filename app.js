@@ -1,12 +1,12 @@
-// Molde: fast to choose, slow to exist.
+// Feitio: fast to choose, slow to exist.
 
 import * as store from './store.js';
-import { KINDS, CLAYS, ADJ_LIMITS, makeForm, drawnForm, newSeed, randomKind, formName, measures, difficulty, pattern, clayGrams, builtHeight } from './vessel.js';
+import { KINDS, CLAYS, ADJ_LIMITS, makeForm, drawnForm, newSeed, randomKind, formName, measures, difficulty, pattern, fitsSheet, clayGrams, builtHeight } from './vessel.js';
 import { VesselView, GridView } from './vessel3d.js';
 import { stagesFor, buildInstructions, FAST, hourMs, formatDuration, formatLong } from './timeline.js';
 import { patternPDF, certificatePDF } from './pdf.js';
 
-const APP_NAME = 'Molde';
+const APP_NAME = 'Feitio';
 const FIRST_BATCH = 32;
 const MORE_BATCH = 16;
 const MAX_PIECES = 160;
@@ -297,6 +297,32 @@ function showRandom(item) {
 
 /* ---------- a piece: render + small table ---------- */
 
+// Small drawings of the paper pattern pieces, shown on the piece page.
+function patternPreview(form, clay) {
+  const { parts } = pattern(form, clay, '');
+  return parts
+    .map((pt) => {
+      const sc = Math.min(70 / pt.w, 70 / pt.h);
+      const shapes = pt.shapes
+        .map((q) => {
+          if (q.t === 'path') return `<path d="M${q.pts.map((v) => v[0].toFixed(1) + ' ' + v[1].toFixed(1)).join('L')}Z"/>`;
+          if (q.t === 'circle') return `<circle cx="${q.cx}" cy="${q.cy}" r="${q.r}"/>`;
+          if (q.t === 'rect') return `<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}"/>`;
+          return '';
+        })
+        .join('');
+      const cap = pt.caption.replace(/^\s*·\s*/, '');
+      return `<figure><svg viewBox="0 0 ${pt.w} ${pt.h}" width="${(pt.w * sc).toFixed(0)}" height="${(pt.h * sc).toFixed(0)}"><g fill="none" stroke="#111" stroke-width="${(1.4 / sc).toFixed(2)}" stroke-dasharray="${(4 / sc).toFixed(1)} ${(3 / sc).toFixed(1)}">${shapes}</g></svg><figcaption>${esc(cap)}</figcaption></figure>`;
+    })
+    .join('');
+}
+
+// Can this size step be taken? Only if every paper piece still fits on an A4 sheet.
+function canStep(form, key, value) {
+  const f = { ...form, adj: { ...form.adj, [key]: value } };
+  return fitsSheet(f, 'kiln');
+}
+
 function viewPiece(k) {
   const base = session?.forms?.[k];
   if (!base) return go('#/');
@@ -332,6 +358,8 @@ function viewPiece(k) {
           </div></td></tr>
         <tr><th>You need</th><td colspan="2" id="need"></td></tr>
       </table>
+      <p class="eyebrow">The pattern</p>
+      <div class="pattern-preview" id="parts"></div>
 
       <button class="btn primary large block" id="download" type="button">Download pattern</button>
       <p class="muted small center">${store.CLOUD && !store.currentUser() ? 'Sign in with Google to begin. ' : ''}Once you download it, the making begins. One piece at a time.</p>
@@ -360,10 +388,11 @@ function viewPiece(k) {
     const g = clayGrams(form, clay);
     const n = pattern(form, clay).parts.length;
     $view.querySelector('#need').textContent = `about ${g >= 1000 ? (g / 1000).toFixed(1) + ' kg' : g + ' g'} of clay · ${n} paper pattern${n === 1 ? '' : 's'}`;
+    $view.querySelector('#parts').innerHTML = patternPreview(form, clay);
     $view.querySelectorAll('.stepper button').forEach((b) => {
       const v = form.adj[b.dataset.k] ?? 1;
       const L = lim(b.dataset.k);
-      b.disabled = b.dataset.d === '1' ? v >= L[1] - 1e-6 : v <= L[0] + 1e-6;
+      b.disabled = b.dataset.d === '1' ? v >= L[1] - 1e-6 || !canStep(form, b.dataset.k, Math.round((v + STEP) * 100) / 100) : v <= L[0] + 1e-6;
     });
   }
   refresh(true);
@@ -462,6 +491,9 @@ function viewDraw() {
   document.body.dataset.page = 'piece';
   if (!drawState) drawState = { mode: 'round', pts: [[3.5, 0], [4.5, 4], [4, 9], [2, 12], [1.8, 15], [2.2, 16]], depth: 4, seed: newSeed() };
   const st = drawState;
+  st.adj ??= { h: 1, w: 1, open: 1, hole: 1, d: 1 };
+  const STEP = 0.05;
+  const stepper = (key) => `<span class="stepper"><button type="button" data-k="${key}" data-d="-1" aria-label="Less">−</button><button type="button" data-k="${key}" data-d="1" aria-label="More">+</button></span>`;
   let clay = 'kiln';
   // editor area: 1 cm = S px
   const S = 13, AX = 26, BY = 300, W = 160, MAXH = 22;
@@ -481,9 +513,11 @@ function viewDraw() {
       <svg class="draw-pad" id="pad" width="${W + AX + 10}" height="${BY + 14}"></svg>
       <p class="muted small">Drag the points. Double-click the line to add a point, double-click a point to take it away.</p>
       <table class="spec">
-        <tr><th>Size</th><td colspan="2" id="dsize"></td></tr>
-        <tr class="depth-row"><th>Depth</th><td id="v-d"></td><td><span class="stepper"><button type="button" data-d="-1" aria-label="Less">−</button><button type="button" data-d="1" aria-label="More">+</button></span></td></tr>
         <tr><th>Difficulty</th><td colspan="2" id="diff"></td></tr>
+        <tr><th>Height</th><td id="v-h"></td><td>${stepper('h')}</td></tr>
+        <tr><th>Width</th><td id="v-w"></td><td>${stepper('w')}</td></tr>
+        <tr><th>Opening</th><td id="v-open"></td><td>${stepper('open')}</td></tr>
+        <tr class="depth-row"><th>Depth</th><td id="v-d"></td><td><span class="stepper"><button type="button" data-k="depth" data-d="-1" aria-label="Less">−</button><button type="button" data-k="depth" data-d="1" aria-label="More">+</button></span></td></tr>
         <tr><th>Clay</th><td colspan="2">
           <div class="seg" id="clay">
             <button type="button" data-v="kiln" class="on">Kiln</button>
@@ -491,6 +525,7 @@ function viewDraw() {
           </div></td></tr>
         <tr><th>You need</th><td colspan="2" id="need"></td></tr>
       </table>
+      <p class="muted small" id="toobig" hidden>Too big for the A4 pattern sheets. Make it a little smaller.</p>
       <p class="eyebrow">The pattern</p>
       <div class="pattern-preview" id="parts"></div>
       <button class="btn primary large block" id="download" type="button">Download pattern</button>
@@ -573,27 +608,11 @@ function viewDraw() {
     });
   }
 
-  function partsPreview() {
-    const { parts } = pattern(form, clay, '');
-    $('#parts').innerHTML = parts
-      .map((pt) => {
-        const sc = Math.min(70 / pt.w, 70 / pt.h);
-        const shapes = pt.shapes
-          .map((q) => {
-            if (q.t === 'path') return `<path d="M${q.pts.map((v) => v[0].toFixed(1) + ' ' + v[1].toFixed(1)).join('L')}Z"/>`;
-            if (q.t === 'circle') return `<circle cx="${q.cx}" cy="${q.cy}" r="${q.r}"/>`;
-            if (q.t === 'rect') return `<rect x="${q.x}" y="${q.y}" width="${q.w}" height="${q.h}"/>`;
-            return '';
-          })
-          .join('');
-        const cap = pt.caption.replace(/^\s*·\s*/, '');
-        return `<figure><svg viewBox="0 0 ${pt.w} ${pt.h}" width="${(pt.w * sc).toFixed(0)}" height="${(pt.h * sc).toFixed(0)}"><g fill="none" stroke="#111" stroke-width="${(1.4 / sc).toFixed(2)}" stroke-dasharray="${(4 / sc).toFixed(1)} ${(3 / sc).toFixed(1)}">${shapes}</g></svg><figcaption>${esc(cap)}</figcaption></figure>`;
-      })
-      .join('');
-  }
+  const partsPreview = () => { $('#parts').innerHTML = patternPreview(form, clay); };
 
   function update(full) {
     form = drawnForm(st.mode, st.pts, st.depth, st.seed);
+    form.adj = { ...st.adj };
     view.setForm(form, { fit: !fitted });
     view.setLook('glazed');
     fitted = true;
@@ -603,8 +622,24 @@ function viewDraw() {
     }
     const m = measures(form);
     $('#dname').textContent = formName(form);
-    $('#dsize').textContent = st.mode === 'flat' ? `${r1(m.height)} cm tall · ${r1(m.width)} cm wide · ${r1(m.depth)} cm deep` : `${r1(m.height)} cm tall · Ø ${r1(m.width)} cm`;
-    $('#v-d').textContent = `${st.depth} cm`;
+    const flat = st.mode === 'flat';
+    $('#v-h').textContent = `${r1(m.height)} cm`;
+    $('#v-w').textContent = `${flat ? '' : 'Ø '}${r1(m.width)} cm`;
+    $('#v-open').textContent = `${flat ? '' : 'Ø '}${r1(m.open)} cm`;
+    $('#v-d').textContent = `${r1(m.depth ?? st.depth)} cm`;
+    const fits = fitsSheet(form, 'kiln');
+    $('#toobig').hidden = fits;
+    $('#download').disabled = !fits;
+    $view.querySelectorAll('.spec .stepper button').forEach((b) => {
+      const key = b.dataset.k;
+      const up = b.dataset.d === '1';
+      if (key === 'depth') {
+        b.disabled = up ? st.depth >= 8 || !fitsSheet(drawnForm(st.mode, st.pts, st.depth + 0.5, st.seed), 'kiln') : st.depth <= 2;
+        return;
+      }
+      const v = st.adj[key];
+      b.disabled = up ? v >= ADJ_LIMITS[1] - 1e-6 || !canStep(form, key, Math.round((v + STEP) * 100) / 100) : v <= ADJ_LIMITS[0] + 1e-6;
+    });
     const lv = difficulty(form);
     $('#diff').innerHTML = `${dots(lv)} <span class="muted">${LEVELS[lv]}</span>`;
     const g = clayGrams(form, clay);
@@ -625,10 +660,12 @@ function viewDraw() {
     const b = e.target.closest('button');
     if (b) setMode(b.dataset.v);
   });
-  $('.depth-row').addEventListener('click', (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    st.depth = Math.max(2, Math.min(8, st.depth + 0.5 * Number(b.dataset.d)));
+  $('.spec').addEventListener('click', (e) => {
+    const b = e.target.closest('.stepper button');
+    if (!b || b.disabled) return;
+    const key = b.dataset.k;
+    if (key === 'depth') st.depth = Math.max(2, Math.min(8, st.depth + 0.5 * Number(b.dataset.d)));
+    else st.adj[key] = Math.min(ADJ_LIMITS[1], Math.max(ADJ_LIMITS[0], Math.round((st.adj[key] + STEP * Number(b.dataset.d)) * 100) / 100));
     update(true);
   });
   $('#clay').addEventListener('click', (e) => {
@@ -1233,6 +1270,7 @@ function confirmModal(title, text, okLabel, onOk) {
 function openAbout() {
   modal(`
     <h2>About ${APP_NAME}</h2>
+    <p class="muted"><i>Feitio</i> (Portuguese): the shape of a thing, and the way it is made.</p>
     <p>Most things on a screen happen at once. Clay doesn't.</p>
     <p>${APP_NAME} is a website with a collection of ceramic pieces, or one you draw yourself. You choose one, adjust its size and download the paper patterns to build it from slabs of clay. Choosing takes a second; making it takes days.</p>
     <p>From that moment the site follows the clay. Each stage has its own time: it has to rest, dry slowly, go into the kiln twice. The waits are real and none of them can be skipped. One piece at a time. At the end you get a receipt with the time of every stage, and your piece stays in your archive, with your photos if you add them.</p>
