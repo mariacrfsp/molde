@@ -254,7 +254,7 @@ async function viewHome(seq) {
 
   $view.querySelector('#random').addEventListener('click', () => {
     const k = Math.floor(Math.random() * session.forms.length);
-    showRandom({ form: session.forms[k], k });
+    showRandom({ form: session.forms[k], k, shuffle: true });
   });
 }
 
@@ -271,13 +271,44 @@ function showRandom(item) {
     <p class="random-name">${esc(name)}${p?.maker ? ` · ${esc(p.maker)}` : ''}<br><span class="muted small">Click the piece to open it</span></p>
   </div>`;
   let view = null;
+  let shuffling = false;
+  let timer = null;
   if (!photo && form) {
     view = new VesselView(root.querySelector('#rs'), { autoRotate: true, transparent: true });
     view.controls.enabled = false;
     view.setForm(form);
     view.setLook('glazed');
   }
+  // the shuffle: pieces flash by quickly, slow down, and stop on the chosen one
+  if (view && item.shuffle && session?.forms?.length > 1) {
+    shuffling = true;
+    const $name = root.querySelector('.random-name');
+    const hint = $name.innerHTML;
+    const T = 2400;
+    const t0 = performance.now();
+    view.controls.autoRotateSpeed = 9;
+    const step = () => {
+      if (!view) return;
+      const e = performance.now() - t0;
+      if (e >= T) {
+        view.setForm(form);
+        view.setLook('glazed');
+        view.controls.autoRotateSpeed = 1.4;
+        $name.innerHTML = hint;
+        shuffling = false;
+        return;
+      }
+      const other = session.forms[Math.floor(Math.random() * session.forms.length)];
+      view.setForm(other);
+      view.setLook('glazed');
+      $name.textContent = formName(other);
+      view.controls.autoRotateSpeed = 9 - 7.6 * (e / T);
+      timer = setTimeout(step, 40 + Math.pow(e / T, 3) * 420);
+    };
+    step();
+  }
   const close = () => {
+    clearTimeout(timer);
     view?.dispose();
     view = null;
     root.innerHTML = '';
@@ -289,6 +320,7 @@ function showRandom(item) {
     const stage = root.querySelector('#rs');
     const r = stage.getBoundingClientRect();
     const inside = e.clientX > r.left + r.width * 0.2 && e.clientX < r.right - r.width * 0.2 && e.clientY > r.top && e.clientY < r.bottom;
+    if (shuffling) return;
     close();
     if (inside) go(href);
   });
