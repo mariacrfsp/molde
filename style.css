@@ -261,3 +261,6 @@ body.fast .topbar::after { content: 'test mode · 1 hour = 1 second'; position: 
 .photo-add { aspect-ratio: 1; border: 1px dashed #111; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; }
 .photo-add:hover { background: #fafaf8; }
 @media (max-width: 900px) { .done-photos { padding: 20px 16px 40px; } }
+.pts-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 4px;justify-content:flex-start}
+.pts-row .btn.small{padding:5px 10px;font-size:12px;border:1px solid var(--ink);border-radius:999px;background:#fff;color:var(--ink);cursor:pointer}
+.pts-row .btn.small:disabled{opacity:.3;cursor:default}
