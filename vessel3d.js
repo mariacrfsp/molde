@@ -249,81 +249,47 @@ export function buildVessel(form) {
 
 /* ---------- materials, light, camera ---------- */
 
-// Glazed clay. In the shader: a crisp dipping line (uLine), a bare clay foot (uFoot),
-// small dark speckles of the clay showing through, and a faint unevenness of a hand-made surface.
-const NOISE = `
-float mHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float mNoise(vec3 x) {
-  vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(mHash(i), mHash(i + vec3(1,0,0)), f.x), mix(mHash(i + vec3(0,1,0)), mHash(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(mHash(i + vec3(0,0,1)), mHash(i + vec3(1,0,1)), f.x), mix(mHash(i + vec3(0,1,1)), mHash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}`;
+// A fine grain over the whole render, like print (the "texture 4" of the prototypes).
+export const GRAIN = 0.28;
+function addGrain(m, key) {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev?.(sh, r);
+    sh.fragmentShader = sh.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `#include <dithering_fragment>
+      gl_FragColor.rgb += (fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * ${GRAIN.toFixed(3)};`
+    );
+  };
+  m.customProgramCacheKey = () => key;
+  return m;
+}
 
-export function glazeMaterial(finish, H = 10) {
-  const f = finish || { kind: 'single', a: 0xf3efe6 };
-  const satin = f.satin;
+// Glazed clay: one vivid colour, glossy.
+export function glazeMaterial(finish) {
+  const f = finish || { a: 0x00a95c };
   const m = new THREE.MeshPhysicalMaterial({
     color: f.a,
-    roughness: satin ? 0.45 : 0.16,
+    roughness: 0.32,
     metalness: 0,
-    clearcoat: satin ? 0.3 : 1,
-    clearcoatRoughness: satin ? 0.35 : 0.05,
-    envMapIntensity: 1.05,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.15,
+    envMapIntensity: 1,
     side: THREE.DoubleSide,
   });
-  const line = f.kind === 'dip' ? H * f.line : -1e6;
-  const foot = f.kind === 'foot' ? Math.min(1.2, H * 0.09) : 0.3; // every glazed piece has a bare foot
-  const uniforms = {
-    uB: { value: new THREE.Color(f.b ?? f.a) },
-    uLine: { value: line },
-    uFoot: { value: foot },
-    uClay: { value: new THREE.Color(RAW_CLAY) },
-  };
-  m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, uniforms);
-    sh.vertexShader = 'varying vec3 vLocal;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvLocal = position;');
-    sh.fragmentShader =
-      'uniform vec3 uB;\nuniform float uLine;\nuniform float uFoot;\nuniform vec3 uClay;\nvarying vec3 vLocal;\nfloat mRaw = 0.0;\n' +
-      NOISE +
-      '\n' +
-      sh.fragmentShader
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          float wobble = (mNoise(vLocal * 1.7) - 0.5) * 0.35;
-          if (vLocal.y < uLine + wobble) diffuseColor.rgb = uB;
-          // glaze is thinner and lighter on edges, thicker in hollows
-          diffuseColor.rgb *= 0.94 + 0.12 * mNoise(vLocal * 3.0);
-          // speckles
-          float sp = mNoise(vLocal * 11.0);
-          if (sp > 0.88) diffuseColor.rgb *= 0.6 + (1.0 - sp) * 2.5;
-          if (vLocal.y < uFoot + wobble * 0.3) { diffuseColor.rgb = uClay * (0.9 + 0.2 * mNoise(vLocal * 9.0)); mRaw = 1.0; }`
-        )
-        .replace(
-          '#include <roughnessmap_fragment>',
-          `#include <roughnessmap_fragment>
-          roughnessFactor = mix(roughnessFactor, 0.9, mRaw);`
-        )
-        .replace(
-          '#include <clearcoat_normal_fragment_begin>',
-          `#include <clearcoat_normal_fragment_begin>
-          {
-            vec3 q = vLocal * 1.6;
-            vec3 g = vec3(mNoise(q + vec3(0.1, 0.0, 0.0)) - mNoise(q - vec3(0.1, 0.0, 0.0)),
-                          mNoise(q + vec3(0.0, 0.1, 0.0)) - mNoise(q - vec3(0.0, 0.1, 0.0)),
-                          mNoise(q + vec3(0.0, 0.0, 0.1)) - mNoise(q - vec3(0.0, 0.0, 0.1)));
-            normal = normalize(normal + g * 0.22);
-            clearcoatNormal = normalize(clearcoatNormal + g * 0.15);
-          }`
-        )
-        .replace(
-          '#include <lights_physical_fragment>',
-          `#include <lights_physical_fragment>
-          material.clearcoat *= (1.0 - mRaw);`
-        );
-  };
-  m.customProgramCacheKey = () => 'molde-glaze-2';
-  return m;
+  return addGrain(m, 'molde-glaze-3');
+}
+
+// The piece drawn only in lines, like a pattern: for "Draw your own".
+export function outlineObject() {
+  const prof = [[0.01, 0], [3.5, 0], [4.5, 4], [4, 9], [2, 12], [1.8, 15], [2.2, 16]];
+  const geo = new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 22);
+  const lines = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 1), new THREE.LineDashedMaterial({ color: 0x111111, dashSize: 0.5, gapSize: 0.35 }));
+  lines.computeLineDistances();
+  geo.dispose();
+  const group = new THREE.Group();
+  group.add(lines);
+  return { group, center: new THREE.Vector3(0, 8, 0), size: new THREE.Vector3(9, 16, 9) };
 }
 
 function setMaterial(group, material) {
@@ -344,9 +310,9 @@ function studio(scene, renderer) {
   const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = env;
   pmrem.dispose();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xe8e2d8, 0.6));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 0.25));
   const key = new THREE.DirectionalLight(0xffffff, 1.6);
-  key.position.set(30, 60, 45);
+  key.position.set(-14, 26, 16);
   scene.add(key);
   return env;
 }
@@ -401,7 +367,7 @@ export class VesselView {
     this.scene = new THREE.Scene();
     this.env = studio(this.scene, r);
     this.camera = new THREE.PerspectiveCamera(30, 1, 1, 2000);
-    this.clayMat = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, envMapIntensity: 0.5 });
+    this.clayMat = addGrain(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, envMapIntensity: 0.5 }), 'molde-clay-1');
     this.glazeMat = null;
     this.look = 'glazed';
     this.group = null;
@@ -432,7 +398,7 @@ export class VesselView {
     }
     this.glazeMat?.dispose();
     const v = buildVessel(form);
-    this.glazeMat = glazeMaterial(form.finish, v.H);
+    this.glazeMat = glazeMaterial(form.finish);
     this.group = v.group;
     this.center = v.center;
     this.size = v.size;
@@ -534,14 +500,14 @@ export class GridView {
   }
 
   add(el, form, i) {
-    const v = buildVessel(form);
-    const material = glazeMaterial(form.finish, v.H);
-    setMaterial(v.group, material);
+    const v = form === 'outline' ? outlineObject() : buildVessel(form);
+    const material = form === 'outline' ? null : glazeMaterial(form.finish);
+    if (material) setMaterial(v.group, material);
     // spin around the piece's own centre
     const pivot = new THREE.Group();
     v.group.position.set(-v.center.x, 0, -v.center.z);
     pivot.add(v.group);
-    pivot.add(makeShadow(v.size));
+    if (material) pivot.add(makeShadow(v.size));
     pivot.visible = false;
     this.scene.add(pivot);
     this.items.push({ el, pivot, material, center: new THREE.Vector3(0, v.center.y, 0), size: v.size, speed: 0.3 + ((i * 37) % 10) / 40, phase: i * 0.9 });
@@ -579,7 +545,7 @@ export class GridView {
     window.removeEventListener('resize', this._onResize);
     for (const it of this.items) {
       it.pivot.traverse((o) => o.isMesh && o.geometry.dispose());
-      it.material.dispose();
+      it.material?.dispose();
     }
     this.env?.dispose();
     this.renderer.dispose();
